@@ -76,9 +76,9 @@ Every item here has been deliberated. Do not re-litigate without explicit user r
 ### Layers (top → bottom)
 
 1. **Edge** — Caddy reverse proxy, TLS termination, routes to one of three upstreams
-   - `chat.company.local` → frontend-chat (Next.js)
-   - `admin.company.local` → frontend-admin (Next.js)
-   - `api.company.local` → backend-api (FastAPI)
+   - `chat.decomplica.tech` → frontend-chat (Next.js)
+   - `admin.decomplica.tech` → frontend-admin (Next.js)
+   - `api.decomplica.tech` → backend-api (FastAPI)
 
 2. **Backend API + Agent Orchestrator** — FastAPI app exposing chat, files, admin, reveal endpoints. The orchestrator is a LangGraph state machine inside this process.
 
@@ -254,7 +254,7 @@ Each task lists: scope, files touched, acceptance criteria. Tick the box when do
 
 Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. Nothing external yet.
 
-#### Task 1.1 — Repo scaffold ☐
+#### Task 1.1 — Repo scaffold ☑
 - Create directory structure from Section 5
 - `.env.example` with every variable referenced in `docker-compose.yml`
 - `README.md` with "Local dev setup" steps
@@ -262,7 +262,7 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** `tree -L 3 -I 'node_modules|.next|.venv'` matches Section 5
 
-#### Task 1.2 — Postgres + Alembic ☐
+#### Task 1.2 — Postgres + Alembic ☑
 - `pgvector/pgvector:pg16` running via compose
 - Convert `/artifacts/schema.sql` into Alembic baseline migration `0001_baseline.py`
 - Add `alembic upgrade head` to backend container's startup or document it as separate step
@@ -270,7 +270,7 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** `psql -c '\dt+'` shows all 13 tables. `\d audit_log` shows partitioning. `pgvector` extension installed.
 
-#### Task 1.3 — Backend skeleton ☐
+#### Task 1.3 — Backend skeleton ☑
 - FastAPI app boots on `:8000`
 - `/health` returns `{"status":"ok", "db":"ok", "redis":"ok"}`
 - Async SQLAlchemy session dependency works
@@ -278,7 +278,7 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** `curl localhost:8000/health` returns 200 with all subsystems "ok"
 
-#### Task 1.4 — Crypto module ☐
+#### Task 1.4 — Crypto module ☑
 - `app/crypto.py` with `encrypt(plaintext: str) -> tuple[bytes, bytes, bytes, int]` returning `(ciphertext, nonce, tag, key_version)`
 - `decrypt(ct, nonce, tag, key_version) -> str`
 - Uses AES-256-GCM via `cryptography.hazmat.primitives.ciphertext.aead.AESGCM`
@@ -287,7 +287,7 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** Round-trip unit test passes. Tampered ciphertext raises `InvalidTag`. Different nonces produce different ciphertexts.
 
-#### Task 1.5 — Google OAuth login ☐
+#### Task 1.5 — Google OAuth login ☑
 - `/auth/google/login` redirects to Google consent
 - `/auth/google/callback` exchanges code, verifies `hd` claim matches `GOOGLE_WORKSPACE_DOMAIN`
 - Creates/updates `users` row, issues JWT (HS256, 8-hour expiry)
@@ -295,14 +295,14 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** Logging in with a `@company.com` account creates a `users` row with `role=L1` (default) and returns a valid JWT. Non-domain accounts get 403.
 
-#### Task 1.6 — Auth middleware + current_user dependency ☐
+#### Task 1.6 — Auth middleware + current_user dependency ☑
 - `app/deps.py: get_current_user()` — verifies JWT, loads user with departments, returns `User` ORM object
 - `require_admin()` — depends on `get_current_user`, raises 403 if `role != ADMIN`
 - All routes except `/health`, `/auth/*` require auth
 
 **Accept:** `curl /chat` without token returns 401. With valid token returns 200.
 
-#### Task 1.7 — llama.cpp container running ☐
+#### Task 1.7 — llama.cpp container running ☑
 - Download Qwen 2.5 14B Q5_K_M GGUF to `./models/`
 - `llamacpp-primary` container serves on `:8080` with continuous batching
 - Backend can hit `http://llamacpp-primary:8080/v1/chat/completions` (OpenAI-compatible API)
@@ -310,21 +310,21 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** `curl http://llamacpp-primary:8080/v1/chat/completions -d '...'` returns a completion. `nvidia-smi` confirms VRAM use.
 
-#### Task 1.8 — LLMClient interface + llama.cpp adapter ☐
+#### Task 1.8 — LLMClient interface + llama.cpp adapter ☑
 - `app/llm/base.py` defines abstract async streaming interface: `async def stream_chat(messages, **opts) -> AsyncIterator[ChatChunk]`
 - `app/llm/llamacpp.py` implements it via httpx async SSE
 - `app/llm/router.py` returns the right client for a model code
 
 **Accept:** Unit test against running llama.cpp returns at least one chunk with content.
 
-#### Task 1.9 — Minimal orchestrator ☐
+#### Task 1.9 — Minimal orchestrator ☑
 - LangGraph with two nodes: `load_history` → `call_llm`
 - Persists user message + assistant message via encrypted insert
 - Returns SSE stream
 
 **Accept:** `POST /chat` with `{"conversation_id": null, "content": "hello"}` returns a stream and creates two rows in `messages`. Decrypting them via crypto module yields the plaintext.
 
-#### Task 1.10 — Chat frontend (minimum) ☐
+#### Task 1.10 — Chat frontend (minimum) ☑
 - Next.js app with Google login button → backend OAuth flow
 - After login: simple chat page with message input + streaming display
 - Uses Vercel AI SDK's `useChat` against `/chat`
@@ -332,8 +332,8 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 **Accept:** Full loop: login → send message → see streamed response → reload page → message still there.
 
-#### Task 1.11 — Deployment ☐
-- Caddy config for `chat.company.local` and `api.company.local`
+#### Task 1.11 — Deployment ☑
+- Caddy config for `chat.decomplica.tech` and `api.decomplica.tech`
 - Single-VM deploy with `docker compose up -d`
 - Document procedure in `README.md`
 
@@ -575,7 +575,7 @@ If a Tier 1 conversation later includes a Tier 3 message, the **entire next requ
 
 5. **Postgres ENUM types are painful to alter.** When adding new role levels or actions, use Alembic's `op.execute("ALTER TYPE ... ADD VALUE ...")` and remember it can't run inside a transaction in older PG versions.
 
-6. **JWT in cookies + CORS**: backend on `api.company.local`, frontend on `chat.company.local` — two different hosts. Cookie must be `Secure; HttpOnly; SameSite=None` and CORS allow-credentials configured. Easy to miscompile.
+6. **JWT in cookies + CORS**: backend on `api.decomplica.tech`, frontend on `chat.decomplica.tech` — two different hosts. Cookie must be `Secure; HttpOnly; SameSite=None; Domain=.decomplica.tech` and CORS allow-credentials configured. Easy to misconfigure.
 
 7. **Google's `hd` claim is not sufficient by itself** — also verify `email_verified=true` and confirm via Workspace Admin SDK that the account is active (defer to Phase 4 if you don't want SCIM yet).
 
@@ -645,15 +645,27 @@ docker compose exec garage garage bucket create aigateway-files
 docker compose exec garage garage bucket allow --read --write aigateway-files --key <key-id>
 
 # Verify
-curl https://api.company.local/health
+curl https://api.decomplica.tech/health
 ```
 
-Add to `/etc/hosts` during local dev:
+Add to hosts file during local dev:
+- **Windows** (admin Notepad): `C:\Windows\System32\drivers\etc\hosts`
+- **Linux/macOS**: `/etc/hosts`
+
 ```
-127.0.0.1 chat.company.local admin.company.local api.company.local
+127.0.0.1  chat.decomplica.tech admin.decomplica.tech api.decomplica.tech
 ```
 
-For HTTPS during dev: Caddy will issue self-signed certs in internal mode; accept the browser warning or use Caddy's local CA.
+For HTTPS during dev: Caddy issues certs from its internal CA (`local_certs`). Export and trust once:
+```powershell
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .\caddy-root.crt
+Import-Certificate -FilePath .\caddy-root.crt -CertStoreLocation Cert:\LocalMachine\Root
+```
+
+Register the OAuth redirect URI in Google Cloud Console:
+```
+https://api.decomplica.tech/auth/google/callback
+```
 
 ---
 

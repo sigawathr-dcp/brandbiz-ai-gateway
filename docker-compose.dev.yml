@@ -1,0 +1,79 @@
+# Local development overrides: hot reload, source mounts, debug ports
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+
+services:
+  backend-api:
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./backend:/app
+    environment:
+      DEBUG: "true"
+    ports:
+      - "8000:8000"
+
+  worker-chunking:
+    volumes:
+      - ./backend:/app
+
+  worker-embedding:
+    volumes:
+      - ./backend:/app
+
+  worker-dbwriter:
+    volumes:
+      - ./backend:/app
+
+  worker-audit:
+    volumes:
+      - ./backend:/app
+
+  worker-beat:
+    volumes:
+      - ./backend:/app
+
+  # Next.js dev server with hot reload — source code bind-mounted, node_modules
+  # from the image layer (anonymous volume shadows the host's missing directory).
+  frontend-chat:
+    build:
+      context: ./frontend-chat
+      target: dev
+    volumes:
+      - ./frontend-chat:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: https://api.decomplica.tech
+      BACKEND_URL: http://backend-api:8000
+
+  frontend-admin:
+    build:
+      context: ./frontend-admin
+      target: dev
+    volumes:
+      - ./frontend-admin:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "3001:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: https://api.decomplica.tech
+      BACKEND_URL: http://backend-api:8000
+
+  llamacpp-primary:
+    ports:
+      - "8080:8080"
+
+  postgres:
+    ports:
+      - "5432:5432"
+
+  redis:
+    ports:
+      - "6379:6379"
+
+  garage:
+    ports:
+      - "3900:3900"   # S3 API
+      - "3903:3903"   # Garage admin API (garage CLI commands)

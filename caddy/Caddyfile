@@ -1,0 +1,68 @@
+{
+    # Caddy's internal CA issues TLS certs for *.company.local.
+    # Add the CA to the system trust store once per machine:
+    #   caddy trust   (if caddy CLI is on PATH)
+    # — or —
+    #   export the root cert from the caddy_data volume:
+    #   docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt
+    #   then import caddy-root.crt into your OS / browser trust store.
+    local_certs
+}
+
+(security_headers) {
+    header {
+        X-Content-Type-Options  "nosniff"
+        X-Frame-Options         "SAMEORIGIN"
+        Referrer-Policy         "strict-origin-when-cross-origin"
+        X-XSS-Protection        "1; mode=block"
+        -Server
+        defer
+    }
+}
+
+# Chat UI — Next.js frontend
+chat.decomplica.tech {
+    import security_headers
+    reverse_proxy frontend-chat:3000 {
+        header_up X-Real-IP      {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
+# Admin UI — Next.js frontend
+admin.decomplica.tech {
+    import security_headers
+    reverse_proxy frontend-admin:3000 {
+        header_up X-Real-IP      {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
+# Backend API — FastAPI
+# CORS is handled by FastAPI's CORSMiddleware (app/main.py).
+# Do NOT add CORS headers here — duplicating them with allow_credentials=true
+# produces invalid responses (browsers reject duplicate ACAO headers).
+api.decomplica.tech {
+    import security_headers
+
+    # SSE streaming: disable response buffering on /chat so each token chunk
+    # reaches the browser immediately as the LangGraph orchestrator yields it.
+    handle /chat {
+        reverse_proxy backend-api:8000 {
+            header_up X-Real-IP      {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            flush_interval -1
+        }
+    }
+
+    handle {
+        reverse_proxy backend-api:8000 {
+            header_up X-Real-IP      {remote_host}
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
+}
