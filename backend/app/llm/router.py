@@ -2,15 +2,28 @@ from functools import lru_cache
 
 from app.llm.base import LLMClient
 
-LOCAL_MODEL_CODE = "qwen2.5-14b-local"
+LOCAL_MODEL_CODE = "gemma4:26b"
 
 
 class LLMRouter:
-    def __init__(self, primary_url: str, primary_model: str = LOCAL_MODEL_CODE) -> None:
+    def __init__(
+        self,
+        primary_url: str,
+        primary_model: str = LOCAL_MODEL_CODE,
+        connect_timeout: float = 10.0,
+        read_timeout: float = 120.0,
+        connect_retries: int = 3,
+    ) -> None:
         from app.llm.llamacpp import LlamaCppClient
 
         self._clients: dict[str, LLMClient] = {
-            LOCAL_MODEL_CODE: LlamaCppClient(base_url=primary_url, model=primary_model),
+            LOCAL_MODEL_CODE: LlamaCppClient(
+                base_url=primary_url,
+                model=primary_model,
+                connect_timeout=connect_timeout,
+                read_timeout=read_timeout,
+                connect_retries=connect_retries,
+            ),
         }
 
     def get(self, model_code: str) -> LLMClient:
@@ -27,4 +40,37 @@ class LLMRouter:
 def get_router() -> LLMRouter:
     from app.config import get_settings
 
-    return LLMRouter(primary_url=get_settings().llm_primary_url, primary_model=get_settings().llm_primary_model)
+    cfg = get_settings()
+    router = LLMRouter(
+        primary_url=cfg.llm_primary_url,
+        primary_model=cfg.llm_primary_model,
+        connect_timeout=cfg.llm_connect_timeout,
+        read_timeout=cfg.llm_read_timeout,
+        connect_retries=cfg.llm_connect_retries,
+    )
+
+    if cfg.anthropic_api_key:
+        from app.llm.anthropic import AnthropicClient
+
+        router.register("claude-sonnet-4", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-sonnet-4-6"))
+        router.register("claude-opus-4", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-opus-4-8"))
+
+    if cfg.openai_api_key:
+        from app.llm.openai import OpenAIClient
+
+        router.register("gpt-4o-mini", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o-mini"))
+        router.register("gpt-4o", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o"))
+
+    if cfg.google_api_key:
+        from app.llm.google import GoogleClient
+
+        google_client = GoogleClient(api_key=cfg.google_api_key)
+        router.register("gemini-2.5-flash", google_client)
+        router.register("gemini-2.5-flash-image", google_client)
+
+    if cfg.perplexity_api_key:
+        from app.llm.perplexity import PerplexityClient
+
+        router.register("perplexity-sonar", PerplexityClient(api_key=cfg.perplexity_api_key))
+
+    return router

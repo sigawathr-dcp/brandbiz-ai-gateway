@@ -8,6 +8,12 @@ db_engine = "lmdb"
 
 replication_factor = 1
 
+rpc_bind_addr = "0.0.0.0:3901"
+# Single-node dev setup: advertise the container name so the node can talk to itself
+rpc_public_addr = "garage:3901"
+# Dev-only fixed secret (non-production; generate with: openssl rand -hex 32)
+rpc_secret = "dca5b6fbb7d2d04a61b7b2e2f3e7e4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1"
+
 [s3_api]
 s3_region = "garage"
 api_bind_addr = "0.0.0.0:3900"

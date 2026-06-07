@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers'
 import ConversationList from '@/components/ConversationList'
+import ConsentGate from '@/components/ConsentGate'
 
 interface Conversation {
   id: string
@@ -13,6 +14,7 @@ interface UserInfo {
   display_name: string | null
   avatar_url: string | null
   role: string
+  requires_consent: boolean
 }
 
 async function fetchFromBackend<T>(path: string, token: string): Promise<T | null> {
@@ -39,9 +41,11 @@ export default async function ChatLayout({ children }: { children: React.ReactNo
   ])
 
   return (
-    <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
-      <ConversationList conversations={conversations ?? []} user={user} />
-      <main style={{ flex: 1, overflow: 'hidden' }}>{children}</main>
-    </div>
+    <ConsentGate requiresConsent={user?.requires_consent ?? false}>
+      <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+        <ConversationList conversations={conversations ?? []} user={user} />
+        <main style={{ flex: 1, overflow: 'hidden' }}>{children}</main>
+      </div>
+    </ConsentGate>
   )
 }

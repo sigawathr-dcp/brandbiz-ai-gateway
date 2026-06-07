@@ -30,4 +30,8 @@ COPY --from=builder /app/.next/static ./.next/static
 
 EXPOSE 3000
 ENV PORT=3000
+# Bind to all interfaces so Caddy (and docker-exec health checks) can reach the server.
+# Without this Next.js standalone binds to process.env.HOSTNAME which Docker sets to
+# the container ID — unreachable from outside the container → 502.
+ENV HOSTNAME=0.0.0.0
 CMD ["node", "server.js"]

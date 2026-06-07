@@ -4,13 +4,15 @@ import base64
 import json
 import secrets
 import uuid
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import app.crypto as app_crypto
-from app.agents.orchestrator import ChatState, call_llm, load_history, run_chat_stream
+from app.agents.orchestrator import ChatState, call_llm, emit_start, run_chat_stream
 from app.llm.base import ChatChunk
+from app.llm.router import LOCAL_MODEL_CODE
 
 _TEST_KEY = base64.b64encode(secrets.token_bytes(32)).decode()
 
@@ -49,113 +51,62 @@ def conv_id() -> uuid.UUID:
 
 
 # ---------------------------------------------------------------------------
-# load_history tests
+# emit_start tests
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_load_history_creates_new_conversation(mock_session, user_id):
-    """When conversation_id is None a new Conversation row is added and flushed."""
-    queue: asyncio.Queue = asyncio.Queue()
-    new_id = uuid.uuid4()
-
-    msg_result = MagicMock()
-    msg_result.scalars.return_value.all.return_value = []
-    mock_session.execute = AsyncMock(return_value=msg_result)
-
-    with patch("app.agents.orchestrator.Conversation") as MockConv:
-        fake_conv = MagicMock()
-        fake_conv.id = new_id
-        MockConv.return_value = fake_conv
-
-        state: ChatState = {
-            "session": mock_session,
-            "user_id": user_id,
-            "conversation_id": None,
-            "user_content": "hello",
-            "model_code": "qwen2.5-14b-local",
-            "chunk_queue": queue,
-        }
-        result = await load_history(state)
-
-    mock_session.add.assert_called_once()
-    mock_session.flush.assert_called_once()
-    assert result["resolved_conversation_id"] == new_id
-    assert result["history"] == []
-
-
-@pytest.mark.asyncio
-async def test_load_history_puts_start_event_in_queue(mock_session, user_id):
-    """After resolving a conversation, a start event is put in the queue."""
+async def test_emit_start_puts_start_event_in_queue(user_id, conv_id):
+    """emit_start puts a start event with conversation_id and model in the queue."""
     queue: asyncio.Queue = asyncio.Queue()
 
-    msg_result = MagicMock()
-    msg_result.scalars.return_value.all.return_value = []
-    mock_session.execute = AsyncMock(return_value=msg_result)
-
-    with patch("app.agents.orchestrator.Conversation") as MockConv:
-        fake_conv = MagicMock()
-        fake_conv.id = uuid.uuid4()
-        MockConv.return_value = fake_conv
-
-        state: ChatState = {
-            "session": mock_session,
-            "user_id": user_id,
-            "conversation_id": None,
-            "user_content": "hello",
-            "model_code": "qwen2.5-14b-local",
-            "chunk_queue": queue,
-        }
-        await load_history(state)
+    state: ChatState = {
+        "session": AsyncMock(),
+        "user_id": user_id,
+        "resolved_conversation_id": conv_id,
+        "user_content": "hello",
+        "model_code": LOCAL_MODEL_CODE,
+        "chunk_queue": queue,
+        "downgrade_to_local": False,
+        "reasons": [],
+        "history": [],
+    }
+    await emit_start(state)
 
     assert not queue.empty()
     parsed = json.loads(queue.get_nowait())
     assert parsed["type"] == "start"
-    assert "conversation_id" in parsed
-    assert parsed["model"] == "qwen2.5-14b-local"
+    assert parsed["conversation_id"] == str(conv_id)
+    assert parsed["model"] == LOCAL_MODEL_CODE
 
 
 @pytest.mark.asyncio
-async def test_load_history_decrypts_existing_messages(mock_session, user_id, conv_id):
-    """Messages stored as ciphertext are decrypted into plaintext history."""
+async def test_emit_start_puts_downgrade_notice_when_flagged(user_id, conv_id):
+    """When downgrade_to_local=True a notice event follows the start event."""
     queue: asyncio.Queue = asyncio.Queue()
 
-    ct1, n1, t1, kv1 = app_crypto.encrypt("Hello from user")
-    ct2, n2, t2, kv2 = app_crypto.encrypt("Response from AI")
-
-    def _fake_msg(role, ct, n, t, kv):
-        m = MagicMock()
-        m.role = role
-        m.content_ciphertext = ct
-        m.content_nonce = n
-        m.content_tag = t
-        m.key_version = kv
-        return m
-
-    conv_result = MagicMock()
-    conv_result.scalar_one_or_none.return_value = MagicMock(id=conv_id)
-
-    msg_result = MagicMock()
-    msg_result.scalars.return_value.all.return_value = [
-        _fake_msg("user", ct1, n1, t1, kv1),
-        _fake_msg("assistant", ct2, n2, t2, kv2),
-    ]
-
-    mock_session.execute = AsyncMock(side_effect=[conv_result, msg_result])
-
     state: ChatState = {
-        "session": mock_session,
+        "session": AsyncMock(),
         "user_id": user_id,
-        "conversation_id": conv_id,
-        "user_content": "next message",
-        "model_code": "qwen2.5-14b-local",
+        "resolved_conversation_id": conv_id,
+        "user_content": "hello",
+        "model_code": LOCAL_MODEL_CODE,
         "chunk_queue": queue,
+        "downgrade_to_local": True,
+        "reasons": ["tier_blocks_external"],
+        "history": [],
     }
-    result = await load_history(state)
+    await emit_start(state)
 
-    assert result["history"] == [
-        {"role": "user", "content": "Hello from user"},
-        {"role": "assistant", "content": "Response from AI"},
-    ]
+    items = []
+    while not queue.empty():
+        items.append(json.loads(queue.get_nowait()))
+
+    types = [i["type"] for i in items]
+    assert "start" in types
+    assert "notice" in types
+    notice = next(i for i in items if i["type"] == "notice")
+    assert notice["event"] == "downgrade_to_local"
+    assert notice["reason"] == "tier_blocks_external"
 
 
 # ---------------------------------------------------------------------------
@@ -180,10 +131,11 @@ async def test_call_llm_adds_two_encrypted_messages(mock_session, user_id, conv_
             "session": mock_session,
             "user_id": user_id,
             "resolved_conversation_id": conv_id,
-            "conversation_id": None,
             "user_content": "hello",
-            "model_code": "qwen2.5-14b-local",
+            "model_code": LOCAL_MODEL_CODE,
             "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
             "history": [],
         }
         result = await call_llm(state)
@@ -213,21 +165,20 @@ async def test_call_llm_content_is_encrypted_not_plaintext(mock_session, user_id
             "session": mock_session,
             "user_id": user_id,
             "resolved_conversation_id": conv_id,
-            "conversation_id": None,
             "user_content": "secret question",
-            "model_code": "qwen2.5-14b-local",
+            "model_code": LOCAL_MODEL_CODE,
             "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
             "history": [],
         }
         await call_llm(state)
 
     added_messages = [call.args[0] for call in mock_session.add.call_args_list]
     for msg in added_messages:
-        # content_ciphertext must be bytes and must NOT equal the plaintext
         assert isinstance(msg.content_ciphertext, bytes)
         assert msg.content_ciphertext != b"secret question"
         assert msg.content_ciphertext != b"Secret answer"
-        # Decrypting must yield the original plaintext
         plaintext = app_crypto.decrypt(
             msg.content_ciphertext, msg.content_nonce, msg.content_tag, msg.key_version
         )
@@ -253,10 +204,11 @@ async def test_call_llm_puts_chunks_and_done_in_queue(mock_session, user_id, con
             "session": mock_session,
             "user_id": user_id,
             "resolved_conversation_id": conv_id,
-            "conversation_id": None,
             "user_content": "test",
-            "model_code": "qwen2.5-14b-local",
+            "model_code": LOCAL_MODEL_CODE,
             "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
             "history": [],
         }
         await call_llm(state)
@@ -284,12 +236,12 @@ async def test_call_llm_puts_chunks_and_done_in_queue(mock_session, user_id, con
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_run_chat_stream_yields_formatted_sse(mock_session, user_id):
+async def test_run_chat_stream_yields_formatted_sse(mock_session, user_id, conv_id):
     """run_chat_stream wraps queue events as SSE lines (data: ...\\n\\n)."""
 
     async def fake_graph_safe(state: ChatState) -> None:
         q = state["chunk_queue"]
-        await q.put('{"type":"start","conversation_id":"abc","model":"qwen2.5-14b-local"}')
+        await q.put(f'{{"type":"start","conversation_id":"{conv_id}","model":"{LOCAL_MODEL_CODE}"}}')
         await q.put('{"type":"content","delta":"Hi"}')
         await q.put('{"type":"done","tokens_input":5,"tokens_output":1}')
         await q.put(None)
@@ -299,8 +251,11 @@ async def test_run_chat_stream_yields_formatted_sse(mock_session, user_id):
         async for line in run_chat_stream(
             session=mock_session,
             user_id=user_id,
-            conversation_id=None,
+            user=MagicMock(),
+            resolved_conversation_id=conv_id,
             user_content="hello",
+            model_code=LOCAL_MODEL_CODE,
+            history=[],
         ):
             events.append(line)
 
@@ -312,3 +267,83 @@ async def test_run_chat_stream_yields_formatted_sse(mock_session, user_id):
     assert parsed[1]["type"] == "content"
     assert parsed[1]["delta"] == "Hi"
     assert parsed[2]["type"] == "done"
+
+
+# ---------------------------------------------------------------------------
+# Quota consumption tests (local vs external)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_external_call_consumes_quota(mock_session, user_id, conv_id):
+    """External model code triggers quota_svc.consume() after stream ends."""
+    queue: asyncio.Queue = asyncio.Queue()
+    mock_user = MagicMock()
+    mock_user.id = user_id
+    mock_user.role = "L3"
+
+    async def fake_stream(messages, **opts):
+        yield ChatChunk(content="Hi", prompt_tokens=10, completion_tokens=5, finish_reason="stop")
+
+    mock_client = MagicMock()
+    mock_client.stream_chat = fake_stream
+
+    with patch("app.agents.orchestrator.get_router") as mock_router, \
+         patch("app.agents.orchestrator.quota_svc") as mock_quota_svc, \
+         patch("app.agents.orchestrator._compute_cost", return_value=Decimal("0.01")):
+        mock_router.return_value.get.return_value = mock_client
+        mock_quota_svc.consume = AsyncMock(return_value=MagicMock())
+
+        state: ChatState = {
+            "session": mock_session,
+            "user": mock_user,
+            "user_id": user_id,
+            "resolved_conversation_id": conv_id,
+            "user_content": "hello",
+            "model_code": "claude-sonnet-4",   # external — NOT LOCAL_MODEL_CODE
+            "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
+            "history": [],
+        }
+        await call_llm(state)
+
+    mock_quota_svc.consume.assert_called_once()
+    args = mock_quota_svc.consume.call_args
+    assert args.kwargs.get("tokens_input", args.args[2] if len(args.args) > 2 else None) == 10 or \
+           10 in args.args or args.kwargs.get("tokens_input") == 10
+
+
+@pytest.mark.asyncio
+async def test_local_call_skips_quota(mock_session, user_id, conv_id):
+    """LOCAL_MODEL_CODE never calls quota_svc.consume() — local LLM is free."""
+    queue: asyncio.Queue = asyncio.Queue()
+    mock_user = MagicMock()
+    mock_user.id = user_id
+    mock_user.role = "L3"
+
+    async def fake_stream(messages, **opts):
+        yield ChatChunk(content="Hi", prompt_tokens=10, completion_tokens=5, finish_reason="stop")
+
+    mock_client = MagicMock()
+    mock_client.stream_chat = fake_stream
+
+    with patch("app.agents.orchestrator.get_router") as mock_router, \
+         patch("app.agents.orchestrator.quota_svc") as mock_quota_svc:
+        mock_router.return_value.get.return_value = mock_client
+        mock_quota_svc.consume = AsyncMock()
+
+        state: ChatState = {
+            "session": mock_session,
+            "user": mock_user,
+            "user_id": user_id,
+            "resolved_conversation_id": conv_id,
+            "user_content": "hello",
+            "model_code": LOCAL_MODEL_CODE,    # local — must NOT consume quota
+            "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
+            "history": [],
+        }
+        await call_llm(state)
+
+    mock_quota_svc.consume.assert_not_called()

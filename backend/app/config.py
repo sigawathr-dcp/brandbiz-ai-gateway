@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     llm_primary_model: str = "qwen2.5-14b-local"
     llm_embed_url: str = "http://llamacpp-embed:8081"
 
+    # Local LLM reliability knobs (override via env; defaults match previous hardcoded values)
+    llm_connect_timeout: float = 10.0   # seconds to establish TCP + TLS
+    llm_read_timeout: float = 120.0     # seconds waiting for streaming tokens
+    llm_connect_retries: int = 3        # connect-phase retries before giving up
+
     # External APIs (Phase 2+)
     anthropic_api_key: str = ""
     openai_api_key: str = ""

@@ -15,25 +15,57 @@ from app.config import settings
 from app.db import get_db
 from app.deps import get_current_user
 from app.models.user import User
+from app.services import audit as audit_svc
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-@router.get("/me")
-async def me(
-    user: Annotated[User, Depends(get_current_user)],
-) -> dict:
+def _user_response(user: User) -> dict:
     return {
         "id": str(user.id),
         "email": user.google_email,
         "display_name": user.display_name,
         "avatar_url": user.avatar_url,
         "role": user.role,
+        "requires_consent": user.consent_acknowledged_at is None,
     }
 
 
+@router.get("/me")
+async def me(
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    return _user_response(user)
+
+
+@router.post("/acknowledge-consent")
+async def acknowledge_consent(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    """Record that the user has read and accepted the privacy notice.
+
+    Idempotent — calling it again when already acknowledged is a no-op.
+    """
+    now = datetime.now(timezone.utc)
+    if user.consent_acknowledged_at is None:
+        user.consent_acknowledged_at = now
+        await session.commit()
+        await session.refresh(user)
+        await audit_svc.log(
+            action="consent_acknowledged",
+            user_id=user.id,
+            details={"acknowledged_at": now.isoformat()},
+        )
+    return _user_response(user)
+
+
 @router.post("/logout")
-async def logout(response: Response) -> dict:
+async def logout(
+    response: Response,
+    user: Annotated[User, Depends(get_current_user)],
+) -> dict:
+    await audit_svc.log(action="logout", user_id=user.id)
     response.delete_cookie("access_token", httponly=True, samesite="none")
     return {"status": "ok"}
 
@@ -167,6 +199,12 @@ async def google_callback(
 
     await session.commit()
     await session.refresh(user)
+
+    await audit_svc.log(
+        action="login",
+        user_id=user.id,
+        details={"email": user.google_email},
+    )
 
     token = _create_jwt(user)
 

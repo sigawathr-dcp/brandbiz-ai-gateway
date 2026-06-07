@@ -40,7 +40,13 @@ export default async function ChatPage({ params }: { params: Promise<{ id: strin
   return (
     <ChatPane
       conversationId={id}
-      initialMessages={data.messages.map(m => ({ role: m.role, content: m.content }))}
+      initialMessages={data.messages.map(m => ({
+        role: m.role,
+        content: m.content,
+        // Thread persisted model so the badge shows on page reload.
+        // Downgrade reason isn't stored per-message, so only the label shows for history.
+        model: m.model_used ?? undefined,
+      }))}
     />
   )
 }

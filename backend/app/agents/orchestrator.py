@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 import uuid
+from decimal import Decimal
 from typing import Any, AsyncIterator, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -13,17 +14,23 @@ from app.llm.base import ChatMessage
 from app.llm.router import LOCAL_MODEL_CODE, get_router
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.model_catalog import ModelCatalog
+from app.models.user import User
+from app.services import audit as audit_svc
+from app.services import quota as quota_svc
 
 
 class ChatState(TypedDict, total=False):
     # Caller-supplied inputs
     session: Any            # AsyncSession — not JSON-serializable; ok without checkpointer
     user_id: uuid.UUID
-    conversation_id: uuid.UUID | None
+    user: User              # Full User object — required for quota consumption
     user_content: str
     model_code: str
     chunk_queue: Any        # asyncio.Queue[str | None]
-    # Set by load_history
+    downgrade_to_local: bool
+    reasons: list[str]
+    # Pre-loaded by chat_policy.prepare_chat (avoids double-decrypt)
     resolved_conversation_id: uuid.UUID
     history: list[dict]     # {"role": ..., "content": ...} plaintext dicts
     # Set by call_llm
@@ -33,47 +40,11 @@ class ChatState(TypedDict, total=False):
     latency_ms: int | None
 
 
-async def load_history(state: ChatState) -> dict:
-    session: AsyncSession = state["session"]
-    user_id: uuid.UUID = state["user_id"]
-    conv_id: uuid.UUID | None = state.get("conversation_id")
+async def emit_start(state: ChatState) -> dict:
+    """Emit the SSE start event and, if downgraded, the non-blocking badge event."""
     queue: asyncio.Queue = state["chunk_queue"]
-    model_code: str = state.get("model_code", LOCAL_MODEL_CODE)
-
-    if conv_id is None:
-        conv = Conversation(user_id=user_id)
-        session.add(conv)
-        await session.flush()
-        resolved_id: uuid.UUID = conv.id
-    else:
-        result = await session.execute(
-            select(Conversation).where(
-                Conversation.id == conv_id,
-                Conversation.user_id == user_id,
-            )
-        )
-        conv = result.scalar_one_or_none()
-        if conv is None:
-            raise ValueError(f"Conversation {conv_id} not found or not owned by user")
-        resolved_id = conv_id
-
-    result = await session.execute(
-        select(Message)
-        .where(Message.conversation_id == resolved_id)
-        .order_by(Message.created_at)
-        .limit(20)
-    )
-    rows = result.scalars().all()
-
-    history: list[dict] = []
-    for row in rows:
-        plaintext = crypto.decrypt(
-            row.content_ciphertext,
-            row.content_nonce,
-            row.content_tag,
-            row.key_version,
-        )
-        history.append({"role": row.role, "content": plaintext})
+    model_code: str = state["model_code"]
+    resolved_id: uuid.UUID = state["resolved_conversation_id"]
 
     await queue.put(json.dumps({
         "type": "start",
@@ -81,19 +52,46 @@ async def load_history(state: ChatState) -> dict:
         "model": model_code,
     }))
 
-    return {
-        "resolved_conversation_id": resolved_id,
-        "history": history,
-    }
+    if state.get("downgrade_to_local"):
+        reasons: list[str] = state.get("reasons", [])
+        await queue.put(json.dumps({
+            "type": "notice",
+            "event": "downgrade_to_local",
+            "model": model_code,
+            "reason": reasons[0] if reasons else "tier_blocks_external",
+        }))
+
+    return {}
+
+
+async def _compute_cost(
+    session: AsyncSession,
+    model_code: str,
+    tokens_input: int,
+    tokens_output: int,
+) -> Decimal:
+    """Return cost in USD based on ModelCatalog rates; returns 0 if rates unknown."""
+    row = (await session.execute(
+        select(
+            ModelCatalog.cost_per_1k_input_tokens,
+            ModelCatalog.cost_per_1k_output_tokens,
+        ).where(ModelCatalog.code == model_code)
+    )).one_or_none()
+    if row is None or row.cost_per_1k_input_tokens is None:
+        return Decimal("0")
+    cost_in = row.cost_per_1k_input_tokens * Decimal(tokens_input) / 1000
+    cost_out = (row.cost_per_1k_output_tokens or Decimal("0")) * Decimal(tokens_output) / 1000
+    return cost_in + cost_out
 
 
 async def call_llm(state: ChatState) -> dict:
     session: AsyncSession = state["session"]
     resolved_conv_id: uuid.UUID = state["resolved_conversation_id"]
     user_content: str = state["user_content"]
-    model_code: str = state.get("model_code", LOCAL_MODEL_CODE)
+    model_code: str = state["model_code"]
     history: list[dict] = state.get("history", [])
     queue: asyncio.Queue = state["chunk_queue"]
+    user: User | None = state.get("user")
 
     llm_messages = [
         ChatMessage(role=msg["role"], content=msg["content"])
@@ -108,14 +106,19 @@ async def call_llm(state: ChatState) -> dict:
     tokens_output: int | None = None
     t0 = time.monotonic()
 
-    async for chunk in client.stream_chat(llm_messages):
-        if chunk.content:
-            full_response += chunk.content
-            await queue.put(json.dumps({"type": "content", "delta": chunk.content}))
-        if chunk.prompt_tokens is not None:
-            tokens_input = chunk.prompt_tokens
-        if chunk.completion_tokens is not None:
-            tokens_output = chunk.completion_tokens
+    # §7.5: wrap stream so mid-stream failures charge partial usage
+    stream_exc: Exception | None = None
+    try:
+        async for chunk in client.stream_chat(llm_messages):
+            if chunk.content:
+                full_response += chunk.content
+                await queue.put(json.dumps({"type": "content", "delta": chunk.content}))
+            if chunk.prompt_tokens is not None:
+                tokens_input = chunk.prompt_tokens
+            if chunk.completion_tokens is not None:
+                tokens_output = chunk.completion_tokens
+    except Exception as exc:
+        stream_exc = exc
 
     latency_ms = int((time.monotonic() - t0) * 1000)
 
@@ -148,6 +151,36 @@ async def call_llm(state: ChatState) -> dict:
     ))
     await session.commit()
 
+    user_id: uuid.UUID = state["user_id"]
+    await audit_svc.log(
+        action="message_sent",
+        user_id=user_id,
+        details={"conversation_id": str(resolved_conv_id), "model_used": model_code},
+    )
+    await audit_svc.log(
+        action="message_received",
+        user_id=user_id,
+        details={
+            "conversation_id": str(resolved_conv_id),
+            "model_used": model_code,
+            "tokens_input": tokens_input,
+            "tokens_output": tokens_output,
+            "latency_ms": latency_ms,
+        },
+    )
+
+    # §7.5: commit actual token usage — external calls only, skip local LLM
+    if model_code != LOCAL_MODEL_CODE and user is not None:
+        t_in = tokens_input or 0
+        t_out = tokens_output or 0
+        if t_in > 0 or t_out > 0:
+            cost = await _compute_cost(session, model_code, t_in, t_out)
+            await quota_svc.consume(session, user, t_in, t_out, cost)
+
+    # Re-raise stream exception after persisting partial usage (§7.5)
+    if stream_exc is not None:
+        raise stream_exc
+
     await queue.put(json.dumps({
         "type": "done",
         "tokens_input": tokens_input,
@@ -165,10 +198,10 @@ async def call_llm(state: ChatState) -> dict:
 
 def _build_graph() -> Any:
     builder: StateGraph = StateGraph(ChatState)
-    builder.add_node("load_history", load_history)
+    builder.add_node("emit_start", emit_start)
     builder.add_node("call_llm", call_llm)
-    builder.add_edge(START, "load_history")
-    builder.add_edge("load_history", "call_llm")
+    builder.add_edge(START, "emit_start")
+    builder.add_edge("emit_start", "call_llm")
     builder.add_edge("call_llm", END)
     return builder.compile()
 
@@ -189,18 +222,31 @@ async def _run_graph_safe(state: ChatState) -> None:
 async def run_chat_stream(
     session: AsyncSession,
     user_id: uuid.UUID,
-    conversation_id: uuid.UUID | None,
+    user: User,
+    resolved_conversation_id: uuid.UUID,
     user_content: str,
+    model_code: str,
+    history: list[dict],
+    downgrade_to_local: bool = False,
+    reasons: list[str] | None = None,
 ) -> AsyncIterator[str]:
-    """Async generator that drives the LangGraph and yields SSE-formatted lines."""
+    """Async generator that drives the LangGraph and yields SSE-formatted lines.
+
+    History and model_code come pre-resolved by chat_policy.prepare_chat so we
+    never double-decrypt and PolicyEngine.decide() is the only model selector.
+    """
     queue: asyncio.Queue[str | None] = asyncio.Queue()
     state: ChatState = {
         "session": session,
         "user_id": user_id,
-        "conversation_id": conversation_id,
+        "user": user,
+        "resolved_conversation_id": resolved_conversation_id,
         "user_content": user_content,
-        "model_code": LOCAL_MODEL_CODE,
+        "model_code": model_code,
+        "history": history,
         "chunk_queue": queue,
+        "downgrade_to_local": downgrade_to_local,
+        "reasons": reasons or [],
     }
     graph_task = asyncio.create_task(_run_graph_safe(state))
     try:

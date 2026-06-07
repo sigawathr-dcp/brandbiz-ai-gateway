@@ -1,3 +1,5 @@
+import { redirect } from 'next/navigation'
+
 export default function QuotasPage() {
-  return <main><h1>Quotas</h1></main>
+  redirect('/admin-console')
 }

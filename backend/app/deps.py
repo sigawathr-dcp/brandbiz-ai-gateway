@@ -59,3 +59,12 @@ async def require_admin(
     if user.role != "ADMIN":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+async def require_consent(
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Block access until the user has acknowledged the privacy notice."""
+    if user.consent_acknowledged_at is None:
+        raise HTTPException(status_code=403, detail="REQUIRES_CONSENT")
+    return user

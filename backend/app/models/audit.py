@@ -1,0 +1,39 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, String, Text, func
+from sqlalchemy.dialects.postgresql import ENUM as PgEnum, INET, JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base
+
+# References type created by Alembic 0001_baseline — do not recreate it
+_audit_action_pg = PgEnum(
+    "login", "logout",
+    "message_sent", "message_received",
+    "model_blocked", "pii_detected", "tier_blocked", "quota_exceeded",
+    "reveal_requested", "reveal_approved", "reveal_denied", "reveal_viewed",
+    "admin_user_created", "admin_role_changed", "admin_quota_changed",
+    "admin_permission_changed", "file_uploaded", "rag_query",
+    "consent_acknowledged",
+    name="audit_action",
+    create_type=False,
+)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    # Composite PK required by Postgres partitioned table (id, created_at)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), primary_key=True, server_default=func.now()
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    action: Mapped[str] = mapped_column(_audit_action_pg, nullable=False)
+    resource_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    resource_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    details: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)

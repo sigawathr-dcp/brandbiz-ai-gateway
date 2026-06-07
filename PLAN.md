@@ -351,7 +351,7 @@ Goal: A logged-in user can chat with the local LLM. Messages persist encrypted. 
 
 Goal: External APIs work, gated by role + tier + quota. Audit log captures everything. Admin panel functional.
 
-#### Task 2.1 — Data classifier ☐
+#### Task 2.1 — Data classifier ☑
 - `app/services/classifier.py: detect_tier(text) -> DataTier`
 - Loads patterns from `data_classification_rules` table
 - Returns highest tier among matching patterns
@@ -359,7 +359,7 @@ Goal: External APIs work, gated by role + tier + quota. Audit log captures every
 
 **Accept:** Unit tests: `"My ID is 1-2345-67890-12-3"` → TIER_3. `"Hello"` → TIER_1. `"Project Apollo M&A target list"` should be added as keyword rule and detected as TIER_4.
 
-#### Task 2.2 — Policy engine integration ☐
+#### Task 2.2 — Policy engine integration ☑
 - Drop `/artifacts/policy_engine.py` into `app/services/`
 - Wire into orchestrator before LLM call
 - On `downgrade_to_local`: surface a non-blocking UI hint ("Using local model because your message contains sensitive data")
@@ -367,33 +367,33 @@ Goal: External APIs work, gated by role + tier + quota. Audit log captures every
 
 **Accept:** Unit + integration tests cover every branch of `PolicyEngine.decide`. Sending a Thai national ID with `model=claude-sonnet-4` returns the response but the audit log shows `tier_blocked` and `model_used=qwen2.5-14b-local`.
 
-#### Task 2.3 — Quota service ☐
+#### Task 2.3 — Quota service ☑
 - `app/services/quota.py: consume(user, tokens, cost)`
 - Atomic increment via `UPDATE ... RETURNING`
 - Pre-check in policy engine (already present in artifact)
 
 **Accept:** Two concurrent requests consuming quota don't double-spend (verify via stress test with `pytest-asyncio` + multiple sessions).
 
-#### Task 2.4 — Audit logger (async) ☐
+#### Task 2.4 — Audit logger (async) ☑
 - `app/services/audit.py: log(action, user, details)` enqueues to Celery `audit` queue
 - `app/workers/audit_writer.py` consumes and inserts into `audit_log`
 - IP and user agent captured at request middleware, threaded through
 
 **Accept:** Sending 100 chat messages produces ≥ 100 rows in `audit_log` (one `message_sent`, one `message_received` per turn). Async, so chat latency must not be impacted (compare p50 before/after).
 
-#### Task 2.5 — External LLM adapters ☐
+#### Task 2.5 — External LLM adapters ☑
 Implement one at a time, each its own task:
 
-- **2.5a** — Claude via `anthropic` SDK (`app/llm/anthropic.py`)
-- **2.5b** — GPT via `openai` SDK (`app/llm/openai.py`)
-- **2.5c** — Gemini via `google-genai` SDK (`app/llm/google.py`)
-- **2.5d** — Perplexity via httpx (OpenAI-compatible) (`app/llm/perplexity.py`)
+- **2.5a** — Claude via `anthropic` SDK (`app/llm/anthropic.py`) ☑
+- **2.5b** — GPT via `openai` SDK (`app/llm/openai.py`) ☑
+- **2.5c** — Gemini via `google-genai` SDK (`app/llm/google.py`) ☑
+- **2.5d** — Perplexity via httpx (OpenAI-compatible) (`app/llm/perplexity.py`) ☑
 
 Each must support streaming, return token counts in final chunk, and surface errors as `LLMProviderError` for orchestrator to handle.
 
 **Accept:** With a test user upgraded to L6, manually sending a message with `model=claude-sonnet-4` returns streamed Claude output. Quota row increments by `tokens_input + tokens_output`. Audit log shows `model_used=claude-sonnet-4` and `cost_usd > 0`.
 
-#### Task 2.6 — Reveal request flow ☐
+#### Task 2.6 — Reveal request flow ☑
 - `POST /reveal` — create request with target_message_id + reason
 - `POST /reveal/{id}/approve` — different user, sets approver_id, status=approved, expires_at=now+24h
 - `GET /reveal/{id}/view` — only requester, only if status=approved and not expired, decrypts message, sets viewed_at, enqueues notify-target audit task
@@ -401,7 +401,7 @@ Each must support streaming, return token counts in final chunk, and surface err
 
 **Accept:** Self-approve attempt returns 400 (DB constraint `no_self_approve`). Approved request can be viewed once; second view either works (idempotent) or returns 410 — pick one and document.
 
-#### Task 2.7 — Admin panel: users + permissions ☐
+#### Task 2.7 — Admin panel: users + permissions ☑
 - `/admin/users` — list, search, change role
 - `/admin/permissions/role` — toggle role×model matrix
 - `/admin/permissions/department` — toggle department×model add-ons
@@ -409,7 +409,7 @@ Each must support streaming, return token counts in final chunk, and surface err
 
 **Accept:** Demoting a user from L4 to L1 immediately blocks their access to Claude on next request (no caching staleness > 30s).
 
-#### Task 2.8 — Admin panel: dashboard + audit + reveal queue ☐
+#### Task 2.8 — Admin panel: dashboard + audit + reveal queue ☑
 - Dashboard with metric cards (active users, total messages, external cost, PII blocks, pending reveals)
 - Model usage breakdown
 - Top users by cost
@@ -418,7 +418,7 @@ Each must support streaming, return token counts in final chunk, and surface err
 
 **Accept:** All numbers on dashboard match SQL queries against the DB. Approve action from dashboard transitions the reveal request and creates the audit trail.
 
-#### Task 2.9 — Privacy notice + first-login flow ☐
+#### Task 2.9 — Privacy notice + first-login flow ☑
 - On first login, modal shows: what is logged, 30-day retention, encryption + 4-eyes access, link to full policy
 - User must click "I understand" — recorded in audit log
 - Block chat usage until acknowledged

@@ -8,6 +8,9 @@ services:
       - ./backend:/app
     environment:
       DEBUG: "true"
+      # Override embed URL to use the same Ollama server (bge-m3 available there).
+      # Inert until embedding worker is implemented; set correctly for future use.
+      LLM_EMBED_URL: http://192.168.20.18:11435
     ports:
       - "8000:8000"
 
@@ -16,6 +19,8 @@ services:
       - ./backend:/app
 
   worker-embedding:
+    # llamacpp-embed is profiled out in dev; only depend on redis here
+    depends_on: !reset [redis]
     volumes:
       - ./backend:/app
 
@@ -42,7 +47,7 @@ services:
       - /app/node_modules
       - /app/.next
     ports:
-      - "3000:3000"
+      - "3002:3000"   # 3000 may be occupied by another dev server on this machine
     environment:
       NEXT_PUBLIC_API_URL: https://api.decomplica.tech
       BACKEND_URL: http://backend-api:8000
@@ -61,9 +66,15 @@ services:
       NEXT_PUBLIC_API_URL: https://api.decomplica.tech
       BACKEND_URL: http://backend-api:8000
 
+  # --- Local GPU services: profiled out on machines without NVIDIA GPU ---
+  # Enable with: docker compose ... --profile local-gpu up
   llamacpp-primary:
+    profiles: ["local-gpu"]
     ports:
       - "8080:8080"
+
+  llamacpp-embed:
+    profiles: ["local-gpu"]
 
   postgres:
     ports:
