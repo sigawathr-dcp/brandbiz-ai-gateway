@@ -21,7 +21,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "0004_thai_id_compact"
-down_revision: Union[str, None] = "0003_audit_partitions"
+down_revision: Union[str, None] = "0002_consent_acknowledged"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

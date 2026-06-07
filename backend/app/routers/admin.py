@@ -51,8 +51,6 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 
 VALID_ROLES = {"L1", "L2", "L3", "L4", "L5", "L6", "ADMIN"}
 
-METRICS_CACHE_KEY = "admin:dashboard:metrics"
-METRICS_CACHE_TTL = 60  # seconds
 
 
 # ---------------------------------------------------------------------------
@@ -60,19 +58,7 @@ METRICS_CACHE_TTL = 60  # seconds
 # ---------------------------------------------------------------------------
 
 async def _bump_perm_version() -> None:
-    """Increment the Redis permission-version counter after every mutation.
-
-    Policy-engine caches must re-fetch within 30 s; INCR gives the next
-    reader an instantly-changed value. Failure is non-fatal — the DB truth
-    is always current and caches expire on their own TTL.
-    """
-    try:
-        import redis.asyncio as aioredis
-        r = aioredis.from_url(settings.redis_cache_url)
-        await r.incr("perm_version")
-        await r.aclose()
-    except Exception:
-        logger.debug("perm_version bump failed (non-fatal)", exc_info=True)
+    pass  # no-op in demo mode (policy engine reads DB directly)
 
 
 # ---------------------------------------------------------------------------
@@ -620,30 +606,8 @@ async def _compute_metrics_sql(session: AsyncSession) -> DashboardMetrics:
 async def get_metrics(
     admin: Annotated[User, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_db)],
-    refresh: bool = Query(False, description="Bypass Redis cache and recompute"),
 ) -> DashboardMetrics:
-    if not refresh:
-        try:
-            import redis.asyncio as aioredis
-            r = aioredis.from_url(settings.redis_cache_url, decode_responses=True)
-            raw = await r.get(METRICS_CACHE_KEY)
-            await r.aclose()
-            if raw:
-                return DashboardMetrics.model_validate_json(raw)
-        except Exception:
-            logger.debug("Redis metrics cache miss", exc_info=True)
-
-    metrics = await _compute_metrics_sql(session)
-
-    try:
-        import redis.asyncio as aioredis
-        r = aioredis.from_url(settings.redis_cache_url, decode_responses=True)
-        await r.setex(METRICS_CACHE_KEY, METRICS_CACHE_TTL, metrics.model_dump_json())
-        await r.aclose()
-    except Exception:
-        logger.debug("Redis metrics cache store failed", exc_info=True)
-
-    return metrics
+    return await _compute_metrics_sql(session)
 
 
 # ---------------------------------------------------------------------------
@@ -732,35 +696,9 @@ async def verify_metrics(
     admin: Annotated[User, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> MetricsVerifyResponse:
-    """Re-run SQL fresh and diff against the Redis-cached snapshot."""
+    """Return fresh metrics directly from the DB (no cache in demo mode)."""
     fresh = await _compute_metrics_sql(session)
-
-    cached: DashboardMetrics | None = None
-    try:
-        import redis.asyncio as aioredis
-        r = aioredis.from_url(settings.redis_cache_url, decode_responses=True)
-        raw = await r.get(METRICS_CACHE_KEY)
-        await r.aclose()
-        if raw:
-            cached = DashboardMetrics.model_validate_json(raw)
-    except Exception:
-        pass
-
-    if cached is None:
-        return MetricsVerifyResponse(cached=None, fresh=fresh, matches=True, deltas={})
-
-    deltas: dict[str, float] = {}
-    for field in ("active_users", "total_messages_month", "pii_blocks_month", "pending_reveals"):
-        delta = float(getattr(fresh, field)) - float(getattr(cached, field))
-        if delta != 0.0:
-            deltas[field] = delta
-    cost_delta = round(fresh.external_cost_month_usd - cached.external_cost_month_usd, 6)
-    if cost_delta != 0.0:
-        deltas["external_cost_month_usd"] = cost_delta
-
-    return MetricsVerifyResponse(
-        cached=cached, fresh=fresh, matches=len(deltas) == 0, deltas=deltas
-    )
+    return MetricsVerifyResponse(cached=None, fresh=fresh, matches=True, deltas={})
 
 
 # ---------------------------------------------------------------------------

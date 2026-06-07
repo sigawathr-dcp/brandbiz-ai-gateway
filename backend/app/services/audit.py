@@ -1,13 +1,12 @@
 """
 app/services/audit.py
 
-Async audit logger — enqueues to Celery 'audit' queue.
+Synchronous (inline) audit logger — inserts directly into audit_log.
 
 §7.3 contract:
-- audit_log is append-only; no update or delete ever touches it
-- writes are async (Celery, acks_late=True) so they cannot slow user requests
-- fire-and-forget: if the broker is temporarily unreachable, log a warning
-  and continue — the user request must not fail due to audit
+- audit_log is append-only; no UPDATE or DELETE ever touches it
+- writes are synchronous but wrapped in try/except so they never fail
+  a user request — the session_factory creates its own connection
 """
 from __future__ import annotations
 
@@ -16,7 +15,8 @@ import uuid
 from typing import Any
 
 from app.context import request_ip, request_ua
-from app.workers.audit_writer import write_audit_log
+from app.db import session_factory
+from app.models.audit import AuditLog
 
 logger = logging.getLogger(__name__)
 
@@ -32,21 +32,22 @@ async def log(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> None:
-    """Enqueue an audit event. Never raises — broker failures are swallowed."""
-    payload: dict[str, Any] = {
-        "action": action,
-        "user_id": str(user_id) if user_id else None,
-        "actor_id": str(actor_id) if actor_id else None,
-        "resource_type": resource_type,
-        "resource_id": str(resource_id) if resource_id else None,
-        "details": details,
-        # Explicit params win; fall back to request-level context vars
-        "ip_address": ip_address if ip_address is not None else request_ip.get(),
-        "user_agent": user_agent if user_agent is not None else request_ua.get(),
-    }
+    """Insert one audit row. Never raises — DB failures are logged and swallowed."""
     try:
-        write_audit_log.apply_async(args=[payload], queue="audit")
+        async with session_factory() as session:
+            row = AuditLog(
+                action=action,
+                user_id=user_id,
+                actor_id=actor_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                details=details,
+                ip_address=ip_address if ip_address is not None else request_ip.get(),
+                user_agent=user_agent if user_agent is not None else request_ua.get(),
+            )
+            session.add(row)
+            await session.commit()
     except Exception:
         logger.warning(
-            "audit enqueue failed action=%s user_id=%s", action, user_id, exc_info=True
+            "audit insert failed action=%s user_id=%s", action, user_id, exc_info=True
         )

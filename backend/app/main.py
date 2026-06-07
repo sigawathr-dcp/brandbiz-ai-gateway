@@ -1,7 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
 
-import redis.asyncio as aioredis
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -99,15 +98,6 @@ async def health() -> dict[str, str]:
     except Exception:
         pass
 
-    redis_status = "error"
-    try:
-        r = aioredis.from_url(settings.redis_cache_url)
-        await r.ping()
-        await r.aclose()
-        redis_status = "ok"
-    except Exception:
-        pass
-
     llm_status = "error"
     try:
         from app.llm.router import get_router, LOCAL_MODEL_CODE
@@ -115,6 +105,5 @@ async def health() -> dict[str, str]:
     except Exception:
         pass
 
-    # DB + Redis are authoritative for overall status; a down model is degraded, not critical.
-    overall = "ok" if db_status == "ok" and redis_status == "ok" else "degraded"
-    return {"status": overall, "db": db_status, "redis": redis_status, "llm": llm_status}
+    overall = "ok" if db_status == "ok" else "degraded"
+    return {"status": overall, "db": db_status, "llm": llm_status}

@@ -13,11 +13,6 @@ class Settings(BaseSettings):
     postgres_user: str = "aigateway"
     postgres_password: str
 
-    # Redis — DB indexes: 0=cache, 1=broker, 2=results (see PLAN.md §8.1)
-    redis_cache_url: str = "redis://localhost:6379/0"
-    redis_broker_url: str = "redis://localhost:6379/1"
-    redis_result_url: str = "redis://localhost:6379/2"
-
     # Crypto
     encryption_key: str
     encryption_key_version: int = 1
@@ -46,28 +41,15 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     perplexity_api_key: str = ""
 
-    # S3 / Garage (Phase 3+)
-    s3_endpoint: str = "http://garage:3900"
-    s3_access_key: str = ""
-    s3_secret_key: str = ""
-    s3_bucket: str = "aigateway-files"
-    s3_region: str = "garage"
-
-    # Cookie settings — set cookie_secure=False only for local HTTP dev
-    cookie_domain: str = ""    # e.g. ".company.local" for cross-subdomain sharing
-    cookie_secure: bool = True
+    # Cookie settings
+    cookie_domain: str = ""
+    cookie_secure: bool = False
 
     # CORS — frontend origins allowed to send credentialed requests
-    # Override via CORS_ORIGINS env var as a JSON array string
     cors_origins: list[str] = [
-        "https://chat.decomplica.tech",
-        "https://admin.decomplica.tech",
+        "http://localhost:3000",
+        "http://localhost:3001",
     ]
-
-    # Override the auto-detected OAuth callback URL.
-    # Needed because Starlette url_for() produces http:// when behind Caddy's TLS termination.
-    # Set to the full public HTTPS URL, e.g. https://api.decomplica.tech/auth/google/callback
-    google_redirect_uri: str = ""
 
     @property
     def database_url(self) -> str:

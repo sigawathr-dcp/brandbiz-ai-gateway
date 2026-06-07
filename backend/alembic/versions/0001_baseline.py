@@ -223,11 +223,11 @@ def upgrade() -> None:
     op.execute('CREATE INDEX idx_msg_created ON messages(created_at)')
 
     # ------------------------------------------------------------------
-    # 6. Audit Log (partitioned by month — append-only, see Section 7.3)
+    # 6. Audit Log (append-only, see Section 7.3)
     # ------------------------------------------------------------------
     op.execute("""
         CREATE TABLE audit_log (
-            id BIGSERIAL,
+            id BIGSERIAL PRIMARY KEY,
             user_id UUID,
             actor_id UUID,
             action audit_action NOT NULL,
@@ -236,23 +236,12 @@ def upgrade() -> None:
             details JSONB,
             ip_address INET,
             user_agent TEXT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-            PRIMARY KEY (id, created_at)
-        ) PARTITION BY RANGE (created_at)
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
     """)
 
     op.execute('CREATE INDEX idx_audit_user ON audit_log(user_id, created_at DESC)')
     op.execute('CREATE INDEX idx_audit_action ON audit_log(action, created_at DESC)')
-
-    # Bootstrap partitions; automate new ones via Celery beat (Task 2.4+)
-    op.execute("""
-        CREATE TABLE audit_log_2026_05 PARTITION OF audit_log
-            FOR VALUES FROM ('2026-05-01') TO ('2026-06-01')
-    """)
-    op.execute("""
-        CREATE TABLE audit_log_2026_06 PARTITION OF audit_log
-            FOR VALUES FROM ('2026-06-01') TO ('2026-07-01')
-    """)
 
     # ------------------------------------------------------------------
     # 7. Reveal Requests (4-eyes principle)
@@ -395,8 +384,6 @@ def downgrade() -> None:
     op.execute('DROP TABLE IF EXISTS file_chunks')
     op.execute('DROP TABLE IF EXISTS files')
     op.execute('DROP TABLE IF EXISTS reveal_requests')
-    op.execute('DROP TABLE IF EXISTS audit_log_2026_06')
-    op.execute('DROP TABLE IF EXISTS audit_log_2026_05')
     op.execute('DROP TABLE IF EXISTS audit_log')
     op.execute('DROP TABLE IF EXISTS messages')
     op.execute('DROP TABLE IF EXISTS conversations')
