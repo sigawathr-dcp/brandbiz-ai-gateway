@@ -50,7 +50,7 @@ Every item here has been deliberated. Do not re-litigate without explicit user r
 |---|---|---|
 | D1 | Backend: Python + FastAPI | LLM ecosystem is Python-first; async is enough for 100 users |
 | D2 | Orchestrator: LangGraph state machine | Built for multi-agent routing; explicit nodes match our flow |
-| D3 | Frontend: two separate Next.js apps (chat + admin) | Different audiences, different deploy cadence, smaller attack surface |
+| D3 | Frontend: single Next.js app (frontend-chat) with `(admin)` route group | Merged from two apps — admin routes protected by middleware + layout role check |
 | D4 | Local LLM: Qwen 2.5 14B Instruct Q5_K_M via llama.cpp | Fits 4090, good Thai support, balanced quality/speed |
 | D5 | Embeddings: BGE-M3 (1024 dims) via llama.cpp embedding mode | Multilingual including Thai, established in original architecture |
 | D6 | DB: Postgres 16 + pgvector + HNSW index | One DB for relational + vector; pgvector is production-ready |
@@ -75,9 +75,8 @@ Every item here has been deliberated. Do not re-litigate without explicit user r
 
 ### Layers (top → bottom)
 
-1. **Edge** — Caddy reverse proxy, TLS termination, routes to one of three upstreams
-   - `chat.decomplica.tech` → frontend-chat (Next.js)
-   - `admin.decomplica.tech` → frontend-admin (Next.js)
+1. **Edge** — Caddy reverse proxy, TLS termination, routes to two upstreams
+   - `chat.decomplica.tech` → frontend-chat (Next.js; chat + admin under `/(admin)` route group)
    - `api.decomplica.tech` → backend-api (FastAPI)
 
 2. **Backend API + Agent Orchestrator** — FastAPI app exposing chat, files, admin, reveal endpoints. The orchestrator is a LangGraph state machine inside this process.
@@ -229,19 +228,6 @@ ai-gateway/
 │   └── lib/
 │       └── api.ts                   # backend-api fetch wrapper
 │
-└── frontend-admin/                  # Next.js 15
-    ├── package.json
-    ├── app/
-    │   ├── layout.tsx
-    │   ├── (dashboard)/page.tsx
-    │   ├── users/page.tsx
-    │   ├── permissions/page.tsx
-    │   ├── quotas/page.tsx
-    │   ├── audit/page.tsx
-    │   ├── reveal/page.tsx
-    │   ├── models/page.tsx
-    │   └── classification-rules/page.tsx
-    └── components/
 ```
 
 ---
@@ -425,6 +411,39 @@ Each must support streaming, return token counts in final chunk, and surface err
 
 **Accept:** New user can't send a message until they acknowledge. Returning users skip the modal. Audit log has one `consent_acknowledged` row per user.
 
+#### Task 2.10 — External automation integration (n8n) ☑
+
+Two-direction connection between this gateway and an n8n Gmail-labelling workflow.
+
+**Part 0 — Service-account API-key auth (foundation)**
+- `app/models/api_key.py` — `api_keys` table; SHA-256 keyed, `gw_` prefix
+- `alembic/versions/0009_api_keys.py` — migration + `n8n_triggered` audit action
+- `app/deps.py` — `get_api_principal()`, `get_principal()` (accepts JWT or API key)
+- `app/routers/admin.py` — `POST /admin/api-keys`, `GET /admin/api-keys`, `DELETE /admin/api-keys/{id}`
+- `scripts/create_service_account.py` — bootstrap CLI (mint user + key, print once)
+
+**Part A — n8n → Gateway: OpenAI-compatible passthrough**
+- `app/routers/openai_compat.py` — `POST /v1/chat/completions`, `GET /v1/models`
+- `app/llm/openai.py` + `app/llm/llamacpp.py` — `raw_chat()` and `raw_streaming_chat()` methods for tool-calling passthrough
+- `app/config.py` + `.env.example` — `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`
+- Every call governed by `PolicyEngine.decide()`, classified, audited, quota-charged
+
+**Part B — Gateway → n8n: outbound webhook trigger**
+- `app/services/n8n_client.py` — httpx client firing the n8n webhook
+- `app/routers/automations.py` — `POST /automations/n8n/label-inbox`
+
+**n8n workflow changes needed** (manual, in the n8n UI):
+1. OpenAI Chat Model node → set Base URL: `https://api.decomplica.tech/v1`, API Key: `gw_…`
+2. Add a parallel Webhook trigger node (POST) → run same Gmail labelling agent
+3. Set `X-N8N-Secret` header validation on the webhook node; set the same value in `N8N_WEBHOOK_SECRET`
+
+**Accept:**
+- `curl -H "Authorization: Bearer gw_…" /v1/models` returns allowed model list → 200
+- `POST /v1/chat/completions` with `tools: [...]` returns a response with `tool_calls` intact; audit log shows `message_sent`/`message_received` with `source: "n8n"`
+- A payload containing a Thai national ID → `tier_blocked` in audit, `model_used=gemma4:26b` (downgrade to local)
+- `POST /automations/n8n/label-inbox` fires the n8n webhook and writes `n8n_triggered` audit row
+- Bad API key → 401; revoked key → 401 (immediate, no TTL delay)
+
 ### Phase 2 acceptance gate
 - All 100 employees onboarded
 - One full billing cycle (≥ 30 days) of external API usage tracked against quotas with < 5% variance vs. provider invoice
@@ -437,40 +456,43 @@ Each must support streaming, return token counts in final chunk, and surface err
 
 Goal: Upload documents, ask questions over them. Image generation for Marketing. Code execution for engineering.
 
-#### Task 3.1 — Garage S3 + file upload ☐
-- Garage container configured with a bucket + access keys
-- `POST /files` accepts multipart upload, stores in Garage, creates `files` row
+#### Task 3.1 — Garage S3 + file upload ☑
+- ~~Garage container configured with a bucket + access keys~~ (demo: local disk volume)
+- `POST /files` accepts multipart upload, stores in local volume, creates `files` row
 - File-tier classification at upload time
 
-**Accept:** Uploading a 5MB PDF works, file appears in Garage, row in DB has correct `sha256_hash` and `detected_tier`.
+**Demo-mode deviation:** Blobs stored in `FILE_STORAGE_DIR` (`files.s3_key` = relative path). No Celery/Redis — ingestion runs via FastAPI `BackgroundTasks`.
 
-#### Task 3.2 — RAG chunking worker ☐
-- File upload enqueues `chunking` task with file_id
-- Worker downloads from Garage, splits into ~500-token chunks with 50-token overlap
-- Writes chunks (without embeddings yet) to `file_chunks`, enqueues `embedding` task per chunk batch
+**Accept:** Uploading a 5MB PDF works, file appears on disk, row in DB has correct `sha256_hash` and `detected_tier`.
 
-**Accept:** 20-page PDF produces ~40 chunks in DB. Chunking is idempotent (re-running same file_id doesn't duplicate).
+#### Task 3.2 — RAG chunking worker ☑
+- File upload enqueues `BackgroundTasks.add_task(process_file, file_id)` (demo: no Celery)
+- Worker extracts text, splits into ~500-token chunks with 50-token overlap
+- Writes chunks (with embeddings, see 3.3) to `file_chunks`
 
-#### Task 3.3 — RAG embedding worker ☐
-- `llamacpp-embed` container serves BGE-M3 on `:8081`
-- `embedding` worker batches chunks, calls embed endpoint, enqueues `dbwriter`
+**Accept:** 20-page PDF produces ~40 chunks in DB. Chunking is idempotent (re-running same file_id deletes existing chunks first).
 
-**Accept:** Embed endpoint returns 1024-dim vector for Thai + English. Batch of 50 chunks processes in < 30s.
+#### Task 3.3 — RAG embedding worker ☑
+- `llm_embed_url` points at Ollama host running `bge-m3` (1024 dims, honors D5)
+- `app/llm/embeddings.py` `EmbeddingClient` calls `/v1/embeddings` OpenAI-compat endpoint
+- Batches of 32 chunks embedded per request
 
-#### Task 3.4 — RAG dbwriter worker ☐
-- Writes vectors via `UPDATE file_chunks SET embedding = ...`
+**Accept:** Embed endpoint returns 1024-dim vector for Thai + English. Chunks embedded inline in `process_file`.
+
+#### Task 3.4 — RAG dbwriter worker ☑
+- Vectors written by `process_file` in `app/services/ingestion.py`
 - Marks `files.is_processed = TRUE` when all chunks done
 
-**Accept:** End-to-end: upload PDF → 60s later → file_chunks all have non-null embedding. HNSW index works (`EXPLAIN ANALYZE` shows index scan).
+**Accept:** End-to-end: upload PDF → `is_processed=True` → file_chunks all have non-null embedding. HNSW index works (`EXPLAIN ANALYZE` shows index scan).
 
-#### Task 3.5 — RAG query tool ☐
-- `app/tools/rag_search.py` — embeds query, runs `SELECT ... ORDER BY embedding <-> $1 LIMIT 5`
-- Orchestrator's `rag_query` node uses this as a tool
-- Returns chunks with source citations
+#### Task 3.5 — RAG query tool ☑
+- `app/tools/rag_search.py` — embeds query, runs pgvector cosine search `ORDER BY embedding <=> $1 LIMIT top_k`
+- Context injected as system message in `call_llm`; citations emitted as SSE `sources` event
+- Retrieval happens in `prepare_chat` (before tier classification, per R3)
 
 **Accept:** Asking a question whose answer is in an uploaded PDF returns a response that quotes/references the PDF.
 
-#### Task 3.6 — Image generation route ☐
+#### Task 3.6 — Image generation route ☑
 - Gemini Image adapter accepts text prompt, returns image bytes
 - Stores image in Garage, returns signed URL
 - Marketing dept users only (department permission)

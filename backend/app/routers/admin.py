@@ -26,7 +26,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, field_validator
 from sqlalchemy import and_, delete, func, select
@@ -802,3 +802,156 @@ async def export_audit_csv(
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=audit_export.csv"},
     )
+
+
+# ---------------------------------------------------------------------------
+# API-key management (Task 2.10 — n8n service-account credentials)
+# ---------------------------------------------------------------------------
+
+class ApiKeyCreate(BaseModel):
+    name: str
+    email: str       # service-account email (upserted as a User)
+    role: str = "L4"
+
+    @field_validator("role")
+    @classmethod
+    def _valid_role(cls, v: str) -> str:
+        if v not in VALID_ROLES:
+            raise ValueError(f"role must be one of {VALID_ROLES}")
+        return v
+
+
+class ApiKeyInfo(BaseModel):
+    id: uuid.UUID
+    name: str
+    service_user_email: str
+    role: str
+    created_at: datetime
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+
+    model_config = {"from_attributes": True}
+
+
+@router.post("/api-keys", status_code=201)
+async def create_api_key(
+    body: ApiKeyCreate,
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    """Mint a new service-account API key.
+
+    Returns the raw secret (gw_…) exactly once — it is not stored and cannot
+    be retrieved again.  Save it immediately in the target service's credential
+    store.
+    """
+    from app.models.api_key import ApiKey, generate_key
+
+    # Upsert service user
+    result = await session.execute(select(User).where(User.google_email == body.email))
+    svc_user = result.scalar_one_or_none()
+    from datetime import timezone
+    now = datetime.now(timezone.utc)
+
+    if svc_user is None:
+        svc_user = User(
+            google_email=body.email,
+            display_name=body.name,
+            role=body.role,
+            is_active=True,
+            consent_acknowledged_at=now,
+        )
+        session.add(svc_user)
+        await session.flush()
+    else:
+        svc_user.role = body.role
+        if svc_user.consent_acknowledged_at is None:
+            svc_user.consent_acknowledged_at = now
+
+    raw_secret, key_hash = generate_key()
+    api_key = ApiKey(
+        name=body.name,
+        key_hash=key_hash,
+        service_user_id=svc_user.id,
+    )
+    session.add(api_key)
+    await session.flush()
+
+    await audit_svc.log(
+        action="admin_action",
+        user_id=admin.id,
+        details={
+            "action": "api_key_created",
+            "key_id": str(api_key.id),
+            "service_user": body.email,
+            "role": body.role,
+        },
+    )
+    await session.commit()
+
+    return {
+        "id": str(api_key.id),
+        "name": api_key.name,
+        "service_user_email": body.email,
+        "raw_secret": raw_secret,   # shown once only
+        "note": "Save this secret now — it cannot be retrieved again.",
+    }
+
+
+@router.get("/api-keys", response_model=list[ApiKeyInfo])
+async def list_api_keys(
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    include_revoked: bool = False,
+) -> list[ApiKeyInfo]:
+    """List service-account API keys (never returns the raw secret)."""
+    from app.models.api_key import ApiKey
+
+    q = select(ApiKey, User.google_email, User.role).join(
+        User, User.id == ApiKey.service_user_id
+    )
+    if not include_revoked:
+        q = q.where(ApiKey.revoked_at.is_(None))
+
+    rows = (await session.execute(q)).all()
+
+    return [
+        ApiKeyInfo(
+            id=row.ApiKey.id,
+            name=row.ApiKey.name,
+            service_user_email=row.google_email,
+            role=row.role,
+            created_at=row.ApiKey.created_at,
+            last_used_at=row.ApiKey.last_used_at,
+            revoked_at=row.ApiKey.revoked_at,
+        )
+        for row in rows
+    ]
+
+
+@router.delete("/api-keys/{key_id}", status_code=204)
+async def revoke_api_key(
+    key_id: uuid.UUID,
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    """Revoke a service-account API key. Immediate effect — next request will 401."""
+    from app.models.api_key import ApiKey
+    from datetime import timezone
+
+    result = await session.execute(
+        select(ApiKey).where(ApiKey.id == key_id, ApiKey.revoked_at.is_(None))
+    )
+    key = result.scalar_one_or_none()
+    if key is None:
+        raise HTTPException(status_code=404, detail="API key not found or already revoked")
+
+    key.revoked_at = datetime.now(timezone.utc)
+
+    await audit_svc.log(
+        action="admin_action",
+        user_id=admin.id,
+        details={"action": "api_key_revoked", "key_id": str(key_id)},
+    )
+    await session.commit()
+    return Response(status_code=204)

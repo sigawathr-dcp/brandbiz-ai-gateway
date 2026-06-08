@@ -723,3 +723,230 @@
 - [ ] Add `pytest-docker>=3` to `pyproject.toml` dev-dependencies
 - [ ] Run `alembic upgrade head` on production DB to apply `0002_consent_acknowledged` migration
 - [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-07 — main @ a7676ef
+
+**Summary:** Completed the full `frontend-chat` redesign to match the "Decomplica AI Gateway" reference prototype (Tasks 1–7 of `frontend-plan.md`). New reference token system in `globals.css` with back-compat aliases preserved all 217 existing references. Rebuilt all chat-surface components: `NavSidebar` (shield logo, Chat→Knowledge→Admin nav, New chat, QuotaMeter footer), `ConversationList` (recency groups, lock icon on T3/T4 threads via `detectTier`), `ModelPicker` (rich upward dropdown with ProviderMark + blurbs), `QuotaMeter` (reference card), and `ChatPane` (policy-active header, Thai-greeting welcome, live tier chip in composer, PolicyHint banner, 40×40 send button — all SSE/streaming logic preserved). Created knowledge base page (`app/chat/knowledge/page.tsx`) as a frontend-only mock with animated 4-stage pipeline, T4 approval gate, and "Preview" banner. Created self-contained `TweaksPanel` floating panel with dark/accent/density/font-size controls and a demo role switcher that re-authenticates via `/auth/dev-login`. TypeScript build passes with zero errors.
+
+**Files changed:**
+- `frontend-chat/app/globals.css` — complete rewrite: `--accent #4f46e5`, ink/line/surface scale, `color-mix` tier bgs, radii, shadows, back-compat aliases
+- `frontend-chat/app/layout.tsx` — replaced ThemeToggle import with TweaksPanel; enhanced bootstrap script to restore `--accent`/`--fs`/`--row-pad` from localStorage
+- `frontend-chat/app/login/page.tsx` — restyled with shield logo, reference card, updated role labels
+- `frontend-chat/app/chat/knowledge/page.tsx` — new; frontend-only KB mock: drop zone, sample chips, 4-stage animated stepper, T4 approval gate, library table, "Preview" banner
+- `frontend-chat/components/NavSidebar.tsx` — new; shield logo, Chat→`/chat/knowledge`→Admin nav order, New chat button, governance section, QuotaMeter+avatar footer
+- `frontend-chat/components/ConversationList.tsx` — rewritten; recency groups, lock icon on T3/T4 via `detectTier`
+- `frontend-chat/components/QuotaMeter.tsx` — rewritten; border card, warn threshold 80%, `--t4/t3/accent` bar colors, "Resets 1 Jul" footer
+- `frontend-chat/components/ModelPicker.tsx` — rewritten; upward dropdown, ProviderMark (24/30px), blurbs, FREE pill, check-mark on selected, policy footnote
+- `frontend-chat/components/TierBadge.tsx` — rewritten; ProviderMark + model name + "kept local" pill + `ui/TierBadge` + token/cost/audit footer
+- `frontend-chat/components/ChatPane.tsx` — rewritten; "Policy gateway active" header, Welcome with shield tile + Thai greeting + 2×2 grid, accent user bubbles, assistant body-text layout, live tier chip + PolicyHint in composer, 40×40 send button; SSE handler fully preserved
+- `frontend-chat/components/ui/Icon.tsx` — rewritten; lowercase primary keys, 27 icons, PascalCase backward-compat getters, strokeWidth 1.7 default
+- `frontend-chat/components/ui/ProviderMark.tsx` — rewritten; rounded-square letter glyph
+- `frontend-chat/components/ui/TierBadge.tsx` — rewritten; pill with shield/lock icon, badge/subtle/sm modes
+- `frontend-chat/components/ui/TweaksPanel.tsx` — new; floating Display panel: dark/accent presets/density/font-size/tier-comms + demo role switch via `/auth/dev-login`
+- `frontend-chat/lib/domain.ts` — extended: TIERS with label/th/color/bg, ModelInfo with free/blurb, ROLE_LABELS reference format, ROLE_LEVELS
+- `frontend-chat/lib/classifier.ts` — verified existing; `detectTier(text)` with Thai-ID Mod-11, credit card, email, keyword rules (T1–T4)
+
+**Next steps:**
+- [ ] Verify redesigned chat: login → "Policy gateway active" header; welcome shows Thai greeting + 2×2 grid; type Thai-ID → live T3 chip + PolicyHint; send → meta row + token footer render correctly
+- [ ] Verify knowledge base: `/chat/knowledge` → drop zone + sample chips + 4-stage pipeline animates; T4 sample shows approval gate; "Preview" banner visible
+- [ ] Verify tweaks panel: "Display" button → opens; dark mode toggle persists; demo role switch → ModelPicker updates (different models available)
+- [ ] Phase C admin app restyle (`frontend-admin`): Sidebar, AdminConsole 2-tab page, secondary pages — noted as pending in prior session
+- [ ] Verify admin flow: `/admin-console` → Model-access tab → toggle + Save → PUT fires; Quotas tab renders read-only cards + gap note
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Run `alembic upgrade head` on production DB to apply `0002_consent_acknowledged` migration
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-07 — main @ a7676ef
+
+**Summary:** Diagnosed and fixed a startup race that caused the Sign out button and Admin console link to silently disappear from the `frontend-chat` sidebar. Root cause: `frontend-chat` started before `backend-api` was ready (compose `depends_on` only waited for container start, not health), so the server-side `/auth/me` fetch returned `ECONNREFUSED` and the chat layout's silent `catch { return null }` path rendered the sidebar with `user = null`. Fixed by adding an HTTP/1.0 healthcheck to `backend-api` (the HTTP/1.1 path has a ~3s per-recv stall on Docker's loopback that causes urllib to time out; HTTP/1.0 closes the connection and returns instantly) and upgrading `frontend-chat`'s `depends_on` to `condition: service_healthy`. Hardened `app/chat/layout.tsx` to redirect to `/login` on 401 and throw (error boundary) on network failure so a backend blip never again renders a logged-out-looking sidebar. Cleaned up the stale deployment (`frontend-admin` orphan container + orphan `_edge` network) with `docker compose down --remove-orphans`.
+
+**Files changed:**
+- `docker-compose.yml` — added `healthcheck` to `backend-api` (HTTP/1.0 python one-liner against `127.0.0.1:8000/health`); upgraded `frontend-chat.depends_on` to `condition: service_healthy`
+- `frontend-chat/app/chat/layout.tsx` — `fetchFromBackend` now propagates network errors and throws a typed 401 error; chat layout redirects to `/login` on 401, throws for network/5xx so the error boundary fires instead of rendering a null-user sidebar
+
+**Next steps:**
+- [ ] Verify in browser: reload `http://localhost:3000`, log in as Administrator — sidebar footer shows avatar + Sign out button, primary nav shows Admin console + Governance section
+- [ ] Verify redesigned chat: login → "Policy gateway active" header; welcome shows Thai greeting + 2×2 grid; type Thai-ID → live T3 chip + PolicyHint; send → meta row + token footer render correctly
+- [ ] Verify knowledge base: `/chat/knowledge` → drop zone + sample chips + 4-stage pipeline animates
+- [ ] Verify admin flow: `/admin-console` → Model-access tab → toggle + Save → PUT fires; Quotas tab renders read-only cards + gap note
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Run `alembic upgrade head` on production DB to apply `0002_consent_acknowledged` migration
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-07 — main @ a7676ef
+
+**Summary:** Implemented Task 3.6 (Image generation route). Created `app/tools/image_gen.py` with four helpers: `is_image_request()` (regex-based English + Thai intent detection), `is_marketing_user()` (DB query against `departments.code = 'marketing'`), `generate_image_bytes()` (direct `GoogleClient.generate_image()` call), and `bytes_to_data_url()` (base64 PNG data URL encoder). Added a dedicated `POST /image` REST endpoint (`app/routers/image.py`) that enforces the Marketing dept check, fires `image_requested`/`image_generated` audit rows, and returns a base64 data URL (Garage upload deferred — Garage is stripped in demo mode). Modified the LangGraph orchestrator to add a `generate_image_node` and a synchronous `_route_after_start()` conditional: when the user's message matches the image intent regex, the graph skips the LLM and routes directly to Gemini Imagen; non-Marketing users receive a `permission_denied` SSE error event; both messages are persisted encrypted as markdown image syntax. Added Alembic migration `0005` to extend the `audit_action` enum with `image_requested` and `image_generated`, applied it to the running dev DB. All 20 unit tests pass.
+
+**Files changed:**
+- `backend/alembic/versions/0005_image_gen_audit_actions.py` — new; adds `image_requested` and `image_generated` to `audit_action` enum
+- `backend/app/models/audit.py` — added `'image_requested'`, `'image_generated'` to `_audit_action_pg` enum declaration
+- `backend/app/tools/image_gen.py` — new; `is_image_request`, `is_marketing_user`, `generate_image_bytes`, `bytes_to_data_url`
+- `backend/app/routers/image.py` — new; `POST /image` endpoint with Marketing dept check + dual audit rows
+- `backend/app/agents/orchestrator.py` — added `generate_image_node`, `_route_after_start`, `generate_image` node + conditional edge in `_build_graph`; imports `app.tools.image_gen`
+- `backend/app/main.py` — registered `image_router`
+- `backend/tests/unit/test_image_gen.py` — new; 20 unit tests: intent detection (English + Thai), false-positive guard, data URL roundtrip, DB dept check mocks, GoogleClient call + no-key error
+- `PLAN.md` — Task 3.6 checkbox updated ☐ → ☑
+
+**Next steps:**
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render the image inline (currently received but not rendered)
+- [ ] Register `gemini-imagen-3` in `model_catalog` seed data for audit completeness and quota display
+- [ ] Garage storage: replace base64 data URL with Garage upload + signed URL when Garage is re-enabled
+
+## 2026-06-08 — main @ a7676ef
+
+**Summary:** Fixed a security gap where users without image-generation authorization could still trigger external OpenAI `gpt-image-1` calls — bypassing `PolicyEngine.decide()` entirely. Root cause: image generation was gated only by `is_marketing_user()` (raw `Department.code == "MKT"` check), not the role/department model-permission matrix. The fix routes image authorization through `PolicyEngine.decide()` for model code `gpt-image-1` at the same point chat-model authorization happens (`prepare_chat`), before the `StreamingResponse` starts. Unauthorized users now receive an explicit HTTP 403 `policy_denied` instead of an image. A new Alembic migration (`0006`) adds `gpt-image-1` to `model_catalog` and grants it to MKT department + L5/L6/ADMIN roles so `PolicyEngine._allowed_external_models()` can evaluate it. All 53 unit tests in the affected files pass.
+
+**Files changed:**
+- `backend/alembic/versions/0006_image_model_catalog.py` — new; seeds `gpt-image-1` catalog row + role permissions (L5/L6/ADMIN) + department permission (MKT); idempotent ON CONFLICT guards
+- `backend/app/tools/image_gen.py` — replaced `is_marketing_user()` bypass with `authorize_image(session, user, tier) -> PolicyDecision` and `image_authorized(decision) -> bool`; both call `PolicyEngine.decide()`; `IMAGE_MODEL_CODE = "gpt-image-1"` constant
+- `backend/app/services/chat_policy.py` — imported new helpers; added image authorization block after text-model decision: runs `authorize_image()` when `is_image_request(user_content)`, audits `model_blocked` + raises 403 on denial, sets `image_model_code` on `PreparedChat` on success; added `image_model_code: str | None = None` to `PreparedChat`
+- `backend/app/agents/orchestrator.py` — removed `is_marketing_user` call from `emit_start`; `_route_after_start` now gates on `state.get("image_model_code")` (pre-authorized) instead of MKT dept check; `generate_image_node` uses `state["image_model_code"]` for `model_used`; `run_chat_stream` accepts and threads `image_model_code`; dropped `can_generate_image` from `ChatState`
+- `backend/app/routers/chat.py` — passes `image_model_code=prepared.image_model_code` to `run_chat_stream`
+- `backend/app/routers/image.py` — replaced `is_marketing_user` gate with `authorize_image() + image_authorized()`; classifies prompt tier via `detect_tier()` before calling PolicyEngine
+- `backend/tests/unit/test_image_gen.py` — replaced old `is_marketing_user` tests with `image_authorized()` truth-table tests + `authorize_image()` mock tests + corrected `generate_image_bytes` mock (OpenAI, not Google)
+- `backend/tests/unit/conftest.py` — fixed `app.db` stub: added `session_factory` as async context manager (required after Celery removal); updated `_silence_audit_celery` to patch `app.services.audit.log` directly (no longer Celery-based)
+- `backend/tests/unit/test_chat_policy.py` — updated audit-assertion style from Celery payload dict to `AsyncMock.call_args_list[i].kwargs`
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` on the running stack to apply `0006_image_model_catalog` migration (adds `gpt-image-1` row to `model_catalog`)
+- [ ] Manual verify: log in as a non-MKT / L1 user → type "generate an image of a cat" → expect HTTP 403 `policy_denied`, no image generated
+- [ ] Manual verify: log in as MKT dept user → type "generate an image of a cat" → image returned, `image_requested`/`image_generated` in `audit_log`
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render the image inline (currently received but not rendered)
+- [ ] Garage storage: replace base64 data URL with Garage upload + signed URL when Garage is re-enabled
+- [ ] Verify in browser: reload `http://localhost:3000`, log in as Administrator — sidebar footer shows avatar + Sign out button
+- [ ] Verify redesigned chat: login → "Policy gateway active" header; welcome shows Thai greeting + 2×2 grid; type Thai-ID → live T3 chip; send → meta row + token footer render correctly
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Run `alembic upgrade head` on production DB to apply migrations 0002, 0004, 0005
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-08 — main @ a7676ef
+
+**Summary:** Fixed three image-generation issues in sequence. (1) Applied missing migration `0006_image_model_catalog` to the running DB — `gpt-image-1` wasn't in `model_catalog`, causing `PolicyEngine._get_model()` to return `None` → `UNKNOWN_MODEL` for every role. (2) Removed an anomalous `L1 → gemini-2.5-flash-image` row from `role_model_permissions` (not seeded by the baseline) via new migration `0007_fix_l1_perms`, restoring L1 to local-only access. (3) Extended `is_image_request()` regex to cover Thai phrases that were silently falling through (`ขอรูป`, `อยากได้รูป`, `อยากเห็นภาพ`, etc.), and hardened the image-denial HTTP 403 with a role-specific human message (`image_generation_unauthorized` error code, distinguishes `ROLE_NOT_ALLOWED` from `TIER_BLOCKS_EXTERNAL`). Finally wired the missing **Department × Model access matrix** into the `AdminConsole` Access tab — `deptMatrix` and `departments` were fetched but never rendered; they now appear as a second interactive table below the Role matrix with identical per-row save/confirm flow.
+
+**Files changed:**
+- `backend/alembic/versions/0007_remove_l1_image_model_permission.py` — new migration (`0007_fix_l1_perms`); removes anomalous `L1 → gemini-2.5-flash-image` permission row
+- `backend/app/tools/image_gen.py` — extended `_IMAGE_RE` regex with additional Thai verbs (`ขอ|อยากได้|อยากเห็น|เอา|แสดง|หา|ส่ง|ให้ดู`) and reverse pattern `(รูป|ภาพ).{0,30}(…)`; verified 6/8 test phrases match, 2/8 non-image phrases don't
+- `backend/app/services/chat_policy.py` — role-aware denial messages (`ROLE_NOT_ALLOWED` → "not authorized, requires L5+" vs `TIER_BLOCKS_EXTERNAL` → "contains confidential data"); error code changed to `image_generation_unauthorized`
+- `backend/app/routers/image.py` — same denial-message hardening + `DenyReason` import
+- `frontend-chat/components/admin/AdminConsole.tsx` — `AccessTab` now renders two full matrices: Role × Model (refactored to `rolePerms`/`rolePending` state) + new Department × Model (per-row checkboxes → `PUT /api/admin/permissions/department` → `ConfirmDialog`)
+
+**Next steps:**
+- [x] Apply migration `0006_image_model_catalog` to running DB
+- [x] Remove anomalous L1 `gemini-2.5-flash-image` permission (migration `0007_fix_l1_perms`)
+- [x] Harden image-denial messages with role-specific text and `image_generation_unauthorized` error code
+- [x] Render Department × Model matrix in Admin Console Access tab
+- [ ] Manual verify: Admin Console → Access tab → both Role and Department matrices render; toggle MKT `gpt-image-1` → Save → reload persists
+- [ ] Manual verify: L1 user → "ขอรูปแมวหน่อย" → 403 with "not authorized" message (not `unknown_model`)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render image inline
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-08 — main @ a7676ef (Phase 3 RAG)
+
+**Summary:** Implemented PLAN.md Phase 3 (Tasks 3.1–3.5) — full RAG / knowledge base feature. Created ORM models (`File`, `FileChunk` with pgvector `Vector(1024)`), Alembic migration `0008_file_scope` (scope VARCHAR on files table, chaining off `0007_fix_l1_perms`), embedding client (`EmbeddingClient` via Ollama `/v1/embeddings`), ingestion service (extract→chunk→embed pipeline via FastAPI `BackgroundTasks`, local disk blob storage), pgvector retrieval tool (`rag_search.retrieve` using `cosine_distance` + HNSW, personal+org scope), wired retrieval into `chat_policy.prepare_chat` before `detect_tier` (R3: retrieved T3 content triggers tier downgrade), extended `run_chat_stream` with `rag_context`/`citations`, new `/files` router (upload→202→background ingest, list, status poll, delete), Next.js BFF proxy routes (`/api/files`, `/api/files/[id]`), rewrote knowledge page with real API calls. Demo-mode deviations: local disk (not Garage/D8), BackgroundTasks (not Celery/D9).
+
+**Files changed:**
+- `backend/app/models/file.py` — new ORM models: `File`, `FileChunk` (pgvector `Vector(1024)` embedding column)
+- `backend/app/models/__init__.py` — registered `File`, `FileChunk`
+- `backend/alembic/versions/0008_file_scope.py` — new migration: adds `scope VARCHAR(16)` to files; chains off `0007_fix_l1_perms` (corrected from erroneous `0007_file_scope.py` which had wrong `down_revision`)
+- `backend/app/config.py` — added `llm_embed_model`, `rag_top_k`, `rag_chunk_tokens`, `rag_chunk_overlap`, `file_storage_dir`, `max_upload_bytes`
+- `backend/app/llm/embeddings.py` — new `EmbeddingClient` (httpx, `lru_cache get_embedder()`)
+- `backend/pyproject.toml` — added `pypdf>=4.0`, `python-docx>=1.1`
+- `backend/app/services/ingestion.py` — new: `extract_text`, `chunk_text`, `save_upload`, `delete_blob`, `sha256_of_path`, `async process_file`
+- `backend/app/tools/rag_search.py` — new: `retrieve` (pgvector cosine search, personal+org scope), `build_context_block`, `citations`
+- `backend/app/services/chat_policy.py` — `PreparedChat` gains `rag_context`/`citations`; retrieval injected before `detect_tier` in `prepare_chat`
+- `backend/app/agents/orchestrator.py` — `ChatState` gains `rag_context`/`citations`; `call_llm` prepends system context; `emit_start` emits SSE `sources` event
+- `backend/app/routers/chat.py` — threads `rag_context`/`citations` into `run_chat_stream`
+- `backend/app/schemas/file.py` — new: `FileOut`, `FileListOut`, `FileStatusOut` Pydantic DTOs
+- `backend/app/routers/files.py` — implemented (was empty stub): POST/GET/GET{id}/DELETE
+- `backend/app/main.py` — registered files router
+- `docker-compose.yml` — added `LLM_EMBED_URL`, `LLM_EMBED_MODEL`, `FILE_STORAGE_DIR`, `files_data` volume
+- `.env.example` — added embedding server vars + RAG tuning comments
+- `frontend-chat/app/api/files/route.ts` — new BFF proxy (GET list, POST upload)
+- `frontend-chat/app/api/files/[id]/route.ts` — new BFF proxy (GET status, DELETE)
+- `frontend-chat/app/chat/knowledge/page.tsx` — rewritten: real API calls, scope selector (personal/org), polling stepper, removed preview-mode banner
+- `PLAN.md` — Tasks 3.1–3.5 ticked ☑
+
+**Next steps:**
+- [x] Implement RAG ORM models + `0008_file_scope` migration (Task 3.1)
+- [x] Implement embedding client (`embeddings.py`) (Task 3.3)
+- [x] Implement ingestion service (extract/chunk/embed via BackgroundTasks) (Task 3.2/3.4)
+- [x] Implement pgvector retrieval tool (`rag_search.py`) (Task 3.5)
+- [x] Wire retrieval into chat pipeline (R3 tier gating) (Task 3.5)
+- [x] Implement `/files` router + Next.js BFF proxies (Task 3.1)
+- [x] Rewrite knowledge page with real API calls (Task 3.1)
+- [x] Fix Alembic branch: rename `0007_file_scope.py` → `0008_file_scope.py`, `down_revision = "0007_fix_l1_perms"`
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Run `alembic upgrade head` to apply `0008_file_scope` migration
+- [ ] Rebuild Docker image to pick up `pypdf`, `python-docx` deps
+- [ ] Write unit tests: `embeddings.py`, `ingestion.chunk_text`, `rag_search.retrieve`, `chat_policy` T3-retrieved-context tier flip, `files.py` router upload validation
+- [ ] Write integration test: upload PDF → `process_file` → assert FileChunk rows with non-null embedding; EXPLAIN ANALYZE shows HNSW index scan
+- [ ] Manual end-to-end: upload PDF → poll until indexed → chat question → see `sources` citations SSE chips
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` to render citation chips
+- [ ] Manual verify: Admin Console → Access tab → both Role and Department matrices render
+- [ ] Manual verify: L1 user → "ขอรูปแมวหน่อย" → 403 with "not authorized" message
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render image inline
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-09 — main @ a7676ef
+
+**Summary:** Implemented Task 2.10 — full bidirectional n8n integration. Part 0 adds a proper service-account API-key auth layer: `api_keys` table (SHA-256 keyed, `gw_` prefix), Alembic migration 0009, refactored `deps.py` with `get_api_principal` / `get_principal` (accepts JWT or API key), admin CRUD endpoints, and a bootstrap script. Part A adds a governed OpenAI-compatible passthrough endpoint (`POST /v1/chat/completions`, `GET /v1/models`) so n8n's OpenAI Chat Model node points at the gateway instead of OpenAI directly — every call runs `detect_tier → PolicyEngine.decide → audit + quota` before forwarding with `tools`/`tool_calls` intact. Part B adds `POST /automations/n8n/label-inbox` which calls n8n's webhook on demand, plus `app/services/n8n_client.py` for the outbound call. All 24 new unit tests pass; 204 pre-existing tests unchanged.
+
+**Files changed:**
+- `backend/app/models/api_key.py` — new; `ApiKey` ORM (SHA-256 `key_hash`, `gw_` prefix helpers `generate_key`/`hash_key`)
+- `backend/alembic/versions/0009_api_keys.py` — new; creates `api_keys` table + extends `audit_action` enum with `n8n_triggered`
+- `backend/app/models/__init__.py` — added `ApiKey` export
+- `backend/app/deps.py` — refactored; added `_authenticate_jwt`, `_authenticate_api_key` helpers; `get_api_principal`, `get_principal` FastAPI deps; `X-API-Key` header support in `_extract_token`
+- `backend/app/config.py` — added `n8n_webhook_url`, `n8n_webhook_secret` settings
+- `.env.example` — added `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` section
+- `backend/app/routers/openai_compat.py` — new; `POST /v1/chat/completions` (governed passthrough with tools) + `GET /v1/models` (user-allowed model list in OpenAI format)
+- `backend/app/llm/openai.py` — added `raw_chat()` (non-streaming passthrough) and `raw_streaming_chat()` (SSE passthrough, preserves `tools`/`tool_calls`)
+- `backend/app/llm/llamacpp.py` — added `raw_chat()` and `raw_streaming_chat()` via Ollama's `/v1/chat/completions` compat endpoint
+- `backend/app/services/n8n_client.py` — new; outbound httpx webhook trigger; raises `RuntimeError` on n8n unreachable
+- `backend/app/routers/automations.py` — new; `POST /automations/n8n/label-inbox`; writes `n8n_triggered` audit row
+- `backend/app/main.py` — mounted `openai_compat.router` and `automations.router`
+- `backend/app/routers/admin.py` — added `POST /admin/api-keys`, `GET /admin/api-keys`, `DELETE /admin/api-keys/{id}` with audit trail
+- `backend/scripts/create_service_account.py` — new; CLI to mint service user + API key (prints raw secret once)
+- `backend/tests/unit/test_api_key_auth.py` — new; 15 tests (key helpers, `_extract_token`, `_authenticate_api_key` valid/invalid/inactive, `get_principal` dispatch)
+- `backend/tests/unit/test_openai_compat.py` — new; 9 tests (policy deny → OpenAI 403 shape, tier downgrade → local + audit, tools passthrough intact, unsupported provider → 400, no-consent → 403)
+- `PLAN.md` — added Task 2.10 ☑
+
+**Next steps:**
+- [ ] **n8n wiring (manual):** In the Gmail-labelling workflow — OpenAI Chat Model node: set Base URL → `https://api.decomplica.tech/v1`, API Key → `gw_…` from `create_service_account.py`
+- [ ] **n8n wiring (manual):** Add a Webhook trigger node as parallel entry point; set `X-N8N-Secret` to the value of `N8N_WEBHOOK_SECRET`
+- [ ] Run `alembic upgrade head` to apply migration `0009_api_keys`
+- [ ] Rebuild Docker image (`docker compose build backend-api`) to pick up new routers
+- [ ] Validate end-to-end: `curl -H "Authorization: Bearer gw_…" /v1/models` returns allowed model list; `POST /v1/chat/completions` with tools returns `tool_calls` block; audit shows `source: n8n`
+- [ ] Validate Part B: `POST /automations/n8n/label-inbox` fires webhook and writes `n8n_triggered` audit row
+- [ ] Decide service-account role (currently default L4 in script) — confirm it can reach the external model the labelling agent needs (gpt-4o needs L4+)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx`
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx`
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end, zero Tier 3+ external calls in audit log
+
+## 2026-06-08 17:00 — main @ a7676ef
+
+**Summary:** Wired n8n workflow automation into the stack — both directions. Added `n8nio/n8n` as a new Docker Compose service on port 5678 (depends on `backend-api` healthy, persistent `n8n_data` volume). Introduced API-key authentication in `deps.py` so n8n can call the gateway without Google OAuth: `X-API-Key` header matching `N8N_SERVICE_KEY` resolves to an `n8n-service@system` service account upserted at startup with a configurable role (default L6) and pre-acknowledged consent. Added a fire-and-forget webhook sender (`services/n8n_webhook.py`) that POSTs selected audit events to a configurable n8n webhook URL — default event list covers the security-relevant actions (`pii_detected`, `tier_blocked`, `quota_exceeded`, `reveal_requested/approved/denied`); called from `audit.log()` after each DB commit, never raises, 5 s timeout.
+
+**Files changed:**
+- `docker-compose.yml` — added `n8n` service (port 5678, `n8n_data` volume, `AI_GATEWAY_URL`/`AI_GATEWAY_API_KEY` env injected for HTTP Request nodes); added `N8N_SERVICE_KEY`, `N8N_SERVICE_ROLE`, `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_EVENTS` to `backend-api` environment
+- `.env.example` — added n8n section: `N8N_ENCRYPTION_KEY`, `N8N_SERVICE_KEY`, `N8N_SERVICE_ROLE`, `N8N_PUBLIC_URL`, basic-auth vars, `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_EVENTS`
+- `backend/app/config.py` — added `n8n_service_key`, `n8n_service_role`, `n8n_webhook_url`, `n8n_webhook_events` settings
+- `backend/app/deps.py` — `get_current_user()` checks `X-API-Key` header before JWT; resolves to service account via `_get_service_user()`
+- `backend/app/main.py` — lifespan upserts `n8n-service@system` user when `N8N_SERVICE_KEY` is set (role from config, consent pre-acknowledged)
+- `backend/app/services/n8n_webhook.py` — **new**; `fire(action, user_id, details)`: lazy event-set parse from config, httpx POST, logs warning on 4xx, debug-logs on exception, never raises
+- `backend/app/services/audit.py` — calls `n8n_webhook.fire()` after each successful `session.commit()`
+
+**Next steps:**
+- [ ] In n8n UI: create a Webhook node at `http://n8n:5678/webhook/ai-gateway-events`, set `N8N_WEBHOOK_URL` in `.env`, restart backend-api — gateway will POST security events to n8n
+- [ ] In n8n UI: create an HTTP Request node with `AI_GATEWAY_URL` + `X-API-Key: {{$env.AI_GATEWAY_API_KEY}}` to call `POST /chat` from a workflow
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Run `alembic upgrade head` to apply `0008_file_scope` migration
+- [ ] Rebuild Docker image to pick up `pypdf`, `python-docx` deps
+- [ ] Write unit tests: `embeddings.py`, `ingestion.chunk_text`, `rag_search.retrieve`
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render image inline
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` to render citation chips
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
