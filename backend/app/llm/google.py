@@ -8,7 +8,7 @@ from google.genai import types as genai_types
 from app.llm.base import ChatChunk, ChatMessage, LLMClient, LLMProviderError
 
 _DEFAULT_TEXT_MODEL = "gemini-2.5-flash"
-_DEFAULT_IMAGE_MODEL = "imagen-3.0-fast-generate-001"
+_DEFAULT_IMAGE_MODEL = "imagen-4.0-fast-generate-001"
 
 
 class GoogleClient(LLMClient):
@@ -98,6 +98,43 @@ class GoogleClient(LLMClient):
                 )
             )
             return response.generated_images[0].image.image_bytes
+        except genai_errors.APIError as exc:
+            code = getattr(exc, "code", "unknown")
+            raise LLMProviderError(f"google {code}: {exc}") from exc
+        except LLMProviderError:
+            raise
+        except Exception as exc:
+            raise LLMProviderError(f"google unreachable: {exc}") from exc
+
+    async def generate_image_gemini(self, prompt: str, model: str = "gemini-3.1-flash-image") -> bytes:
+        """Generate an image via a Gemini model using generate_content with IMAGE modality.
+
+        Unlike Imagen, this path uses the standard content-generation API and does
+        not require a separately billed Imagen quota.
+        """
+        import base64 as _b64
+
+        try:
+            response = await asyncio.to_thread(
+                lambda: self._client.models.generate_content(
+                    model=model,
+                    contents=prompt,
+                    config=genai_types.GenerateContentConfig(
+                        response_modalities=["IMAGE"],
+                    ),
+                )
+            )
+            for candidate in response.candidates or []:
+                for part in (candidate.content.parts or []):
+                    if part.inline_data is not None:
+                        data = part.inline_data.data
+                        # SDK may return bytes or a base64 string depending on version
+                        if isinstance(data, (bytes, bytearray)):
+                            return bytes(data)
+                        return _b64.b64decode(data)
+            raise LLMProviderError(
+                f"Gemini model '{model}' returned no image data in the response"
+            )
         except genai_errors.APIError as exc:
             code = getattr(exc, "code", "unknown")
             raise LLMProviderError(f"google {code}: {exc}") from exc

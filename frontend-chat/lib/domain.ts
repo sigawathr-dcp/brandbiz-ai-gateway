@@ -1,8 +1,41 @@
+// Tier definitions — matches the reference prototype + backend constants
 export const TIERS = {
-  T1: { key: 'T1' as const, label: 'Public',       level: 1, description: 'Safe for all models' },
-  T2: { key: 'T2' as const, label: 'Internal',     level: 2, description: 'Stays within company systems' },
-  T3: { key: 'T3' as const, label: 'Confidential', level: 3, description: 'Kept on local model only' },
-  T4: { key: 'T4' as const, label: 'Restricted',   level: 4, description: 'Senior access only — local model' },
+  T1: {
+    key: 'T1' as const,
+    label: 'General',
+    th: 'ทั่วไป',
+    level: 1,
+    description: 'Non-sensitive. Any permitted model.',
+    color: 'var(--t1)',
+    bg: 'var(--t1-bg)',
+  },
+  T2: {
+    key: 'T2' as const,
+    label: 'Internal',
+    th: 'ภายใน',
+    level: 2,
+    description: 'Internal-only. Contact details, internal notes.',
+    color: 'var(--t2)',
+    bg: 'var(--t2-bg)',
+  },
+  T3: {
+    key: 'T3' as const,
+    label: 'Confidential',
+    th: 'ลับ',
+    level: 3,
+    description: 'Customer PII. Stays on the local model.',
+    color: 'var(--t3)',
+    bg: 'var(--t3-bg)',
+  },
+  T4: {
+    key: 'T4' as const,
+    label: 'Restricted',
+    th: 'ลับที่สุด',
+    level: 4,
+    description: 'M&A, source code, board matters. L5+ only, local only.',
+    color: 'var(--t4)',
+    bg: 'var(--t4-bg)',
+  },
 } as const
 
 export type TierKey = keyof typeof TIERS
@@ -11,32 +44,39 @@ export const ROLES = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'ADMIN'] as const
 export type Role = (typeof ROLES)[number]
 
 export const ROLE_LABELS: Record<Role, string> = {
-  L1:    'Level 1',
-  L2:    'Level 2',
-  L3:    'Level 3',
-  L4:    'Level 4',
-  L5:    'Level 5',
-  L6:    'Level 6',
+  L1:    'L1 · Associate',
+  L2:    'L2 · Analyst',
+  L3:    'L3 · Senior',
+  L4:    'L4 · Lead',
+  L5:    'L5 · Manager',
+  L6:    'L6 · Director',
   ADMIN: 'Administrator',
+}
+
+export const ROLE_LEVELS: Record<Exclude<Role, 'ADMIN'>, number> = {
+  L1: 1, L2: 2, L3: 3, L4: 4, L5: 5, L6: 6,
 }
 
 export interface ModelInfo {
   label:    string
   provider: string
   isLocal:  boolean
+  free?:    boolean
+  blurb?:   string
 }
 
 export const MODEL_BY_CODE: Record<string, ModelInfo> = {
-  'auto':                   { label: 'Auto (local)',      provider: 'local',      isLocal: true  },
-  'qwen2.5-14b-local':      { label: 'Qwen 2.5 14B',      provider: 'local',      isLocal: true  },
-  'claude-haiku-4-5':       { label: 'Claude Haiku 4.5',  provider: 'anthropic',  isLocal: false },
-  'claude-sonnet-4':        { label: 'Claude Sonnet 4',   provider: 'anthropic',  isLocal: false },
-  'claude-opus-4':          { label: 'Claude Opus 4',     provider: 'anthropic',  isLocal: false },
-  'gpt-4o-mini':            { label: 'GPT-4o mini',       provider: 'openai',     isLocal: false },
-  'gpt-4o':                 { label: 'GPT-4o',            provider: 'openai',     isLocal: false },
-  'gemini-2.5-flash':       { label: 'Gemini 2.5 Flash',  provider: 'google',     isLocal: false },
-  'gemini-2.5-flash-image': { label: 'Gemini 2.5 Flash',  provider: 'google',     isLocal: false },
-  'perplexity-sonar':       { label: 'Perplexity Sonar',  provider: 'perplexity', isLocal: false },
+  'auto':                   { label: 'Auto (local)',       provider: 'local',      isLocal: true,  free: true,  blurb: 'Routes to local model — always on, no external calls.' },
+  'qwen2.5-14b-local':      { label: 'Qwen 2.5 14B',       provider: 'local',      isLocal: true,  free: true,  blurb: 'Runs on our GPU. Free, private, always available.' },
+  'claude-haiku-4-5':       { label: 'Claude Haiku 4.5',   provider: 'anthropic',  isLocal: false, free: false, blurb: 'Fast, lightweight Claude for quick tasks.' },
+  'claude-sonnet-4':        { label: 'Claude Sonnet 4',    provider: 'anthropic',  isLocal: false, free: false, blurb: 'Balanced quality for everyday work.' },
+  'claude-opus-4':          { label: 'Claude Opus 4',      provider: 'anthropic',  isLocal: false, free: false, blurb: 'Top-tier reasoning. Senior roles only.' },
+  'gpt-4o-mini':            { label: 'GPT-4o mini',        provider: 'openai',     isLocal: false, free: false, blurb: 'Fast & cost-effective GPT-4o variant.' },
+  'gpt-4o':                 { label: 'GPT-4o',             provider: 'openai',     isLocal: false, free: false, blurb: 'Fast general reasoning + vision.' },
+  'gemini-2.5-flash':       { label: 'Gemini 2.5 Flash',   provider: 'google',     isLocal: false, free: false, blurb: 'Long context, strong multilingual.' },
+  'gemini-2.5-flash-image':  { label: 'Gemini 2.5 Image',   provider: 'google',     isLocal: false, free: false, blurb: 'Image generation via Gemini.' },
+  'gemini-3.1-flash-image': { label: 'Gemini 3.1 Flash Image', provider: 'google', isLocal: false, free: false, blurb: 'Image generation via Gemini 3.1 Flash.' },
+  'perplexity-sonar':       { label: 'Sonar',              provider: 'perplexity', isLocal: false, free: false, blurb: 'Web-grounded answers with citations.' },
 }
 
 export function modelInfo(code: string): ModelInfo {

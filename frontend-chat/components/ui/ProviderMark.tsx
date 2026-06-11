@@ -1,43 +1,40 @@
+/**
+ * ProviderMark — text-mark glyph in a rounded square.
+ * Local model gets an accent-coloured "Q"; external providers
+ * get the first letter of provider name on a neutral background.
+ */
+
 interface ProviderMarkProps {
   provider: string
-  size?: 'sm' | 'md'
+  isLocal?: boolean
+  size?: number
   className?: string
 }
 
-const PROVIDERS: Record<string, { label: string; bg: string; color: string }> = {
-  anthropic:  { label: 'Anthropic',  bg: '#c2410c', color: '#fff' },
-  openai:     { label: 'OpenAI',     bg: '#059669', color: '#fff' },
-  google:     { label: 'Google',     bg: '#1a73e8', color: '#fff' },
-  perplexity: { label: 'Perplexity', bg: '#6d28d9', color: '#fff' },
-  local:      { label: 'Local',      bg: 'var(--surface-2)', color: 'var(--muted)' },
-}
-
-export default function ProviderMark({ provider, size = 'md', className }: ProviderMarkProps) {
-  const key = provider.toLowerCase()
-  const info = PROVIDERS[key] ?? { label: provider, bg: 'var(--surface-2)', color: 'var(--muted)' }
-  const sm = size === 'sm'
+export default function ProviderMark({ provider, isLocal, size = 26, className }: ProviderMarkProps) {
+  const local = isLocal ?? provider.toLowerCase() === 'local'
+  const letter = local ? 'Q' : provider.charAt(0).toUpperCase()
 
   return (
-    <span
+    <div
       className={className}
       style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: sm ? 9 : 10,
-        fontWeight: 700,
+        width: size,
+        height: size,
+        flex: 'none',
+        borderRadius: Math.round(size * 0.28),
+        display: 'grid',
+        placeItems: 'center',
         fontFamily: 'var(--font-mono)',
-        letterSpacing: '0.04em',
-        textTransform: 'uppercase',
-        background: info.bg,
-        color: info.color,
-        borderRadius: 3,
-        padding: sm ? '1px 4px' : '2px 6px',
-        lineHeight: 1,
-        whiteSpace: 'nowrap',
+        fontWeight: 600,
+        fontSize: Math.round(size * 0.42),
+        background: local ? 'var(--accent-weak)' : 'var(--surface-2)',
+        color: local ? 'var(--accent)' : 'var(--ink-2)',
+        border: '1px solid var(--line)',
+        userSelect: 'none',
       }}
     >
-      {info.label}
-    </span>
+      {letter}
+    </div>
   )
 }

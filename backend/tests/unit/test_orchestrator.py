@@ -10,7 +10,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import app.crypto as app_crypto
-from app.agents.orchestrator import ChatState, call_llm, emit_start, run_chat_stream
+from app.agents.orchestrator import (
+    ChatState,
+    _ALERT_ACK,
+    call_llm,
+    call_n8n_node,
+    emit_start,
+    run_chat_stream,
+)
 from app.llm.base import ChatChunk
 from app.llm.router import LOCAL_MODEL_CODE
 
@@ -347,3 +354,159 @@ async def test_local_call_skips_quota(mock_session, user_id, conv_id):
         await call_llm(state)
 
     mock_quota_svc.consume.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# call_n8n_node tests
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def mock_user(user_id):
+    user = MagicMock()
+    user.id = user_id
+    user.google_email = "user@example.com"
+    return user
+
+
+@pytest.mark.asyncio
+async def test_call_n8n_node_emits_ack_and_fires_webhook(mock_session, user_id, conv_id, mock_user):
+    """call_n8n_node emits the ack content delta and calls alert_svc.maybe_alert."""
+    queue: asyncio.Queue = asyncio.Queue()
+    state: ChatState = {
+        "session": mock_session,
+        "user_id": user_id,
+        "user": mock_user,
+        "resolved_conversation_id": conv_id,
+        "user_content": "the server is down",
+        "model_code": LOCAL_MODEL_CODE,
+        "chunk_queue": queue,
+        "n8n_route": True,
+    }
+
+    with patch("app.agents.orchestrator.alert_svc") as mock_alert_svc:
+        mock_alert_svc.maybe_alert = AsyncMock()
+        result = await call_n8n_node(state)
+
+    # Ack content delta was emitted
+    assert not queue.empty()
+    item = json.loads(queue.get_nowait())
+    assert item["type"] == "content"
+    assert "LINE alert" in item["delta"]
+
+    # maybe_alert was called with the right args
+    mock_alert_svc.maybe_alert.assert_awaited_once()
+    call_kwargs = mock_alert_svc.maybe_alert.call_args
+    assert call_kwargs.args[0] == "the server is down"
+    assert call_kwargs.kwargs["user_email"] == "user@example.com"
+    assert call_kwargs.kwargs["conversation_id"] == conv_id
+
+    # Returns alert_ack so call_llm can prepend it to the stored assistant message
+    assert result == {"alert_ack": _ALERT_ACK}
+
+    # Does NOT emit "done" or the sentinel — call_llm owns those
+    assert queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_call_n8n_node_swallows_webhook_error(mock_session, user_id, conv_id, mock_user):
+    """An n8n outage must not propagate — call_n8n_node never raises."""
+    queue: asyncio.Queue = asyncio.Queue()
+    state: ChatState = {
+        "session": mock_session,
+        "user_id": user_id,
+        "user": mock_user,
+        "resolved_conversation_id": conv_id,
+        "user_content": "the server is down",
+        "model_code": LOCAL_MODEL_CODE,
+        "chunk_queue": queue,
+        "n8n_route": True,
+    }
+
+    with patch("app.agents.orchestrator.alert_svc") as mock_alert_svc:
+        mock_alert_svc.maybe_alert = AsyncMock(side_effect=RuntimeError("n8n unreachable"))
+        # Should complete without raising
+        result = await call_n8n_node(state)
+
+    # Ack was still emitted (before the webhook call)
+    assert not queue.empty()
+    item = json.loads(queue.get_nowait())
+    assert item["type"] == "content"
+
+    # Returns the ack dict despite the error
+    assert result == {"alert_ack": _ALERT_ACK}
+
+
+@pytest.mark.asyncio
+async def test_call_llm_prepends_alert_ack_in_persisted_message(mock_session, user_id, conv_id):
+    """When alert_ack is set in state, call_llm stores ack+response in the DB row."""
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def fake_stream(messages, **opts):
+        yield ChatChunk(content="LLM answer", finish_reason="stop")
+
+    mock_client = MagicMock()
+    mock_client.stream_chat = fake_stream
+
+    ack = _ALERT_ACK
+
+    with patch("app.agents.orchestrator.get_router") as mock_router:
+        mock_router.return_value.get.return_value = mock_client
+
+        state: ChatState = {
+            "session": mock_session,
+            "user_id": user_id,
+            "resolved_conversation_id": conv_id,
+            "user_content": "server is down",
+            "model_code": LOCAL_MODEL_CODE,
+            "chunk_queue": queue,
+            "downgrade_to_local": False,
+            "reasons": [],
+            "history": [],
+            "alert_ack": ack,
+        }
+        await call_llm(state)
+
+    # Inspect the persisted assistant message (second add() call)
+    added = [call.args[0] for call in mock_session.add.call_args_list]
+    assistant_msg = added[1]  # user row is [0], assistant is [1]
+    decrypted = app_crypto.decrypt(
+        assistant_msg.content_ciphertext,
+        assistant_msg.content_nonce,
+        assistant_msg.content_tag,
+        assistant_msg.key_version,
+    )
+    # Stored text must include both the ack and the LLM answer
+    assert decrypted.startswith(ack)
+    assert "LLM answer" in decrypted
+
+
+@pytest.mark.asyncio
+async def test_run_chat_stream_with_n8n_route_emits_ack_before_llm_content(mock_session, user_id, conv_id):
+    """When n8n_route=True the SSE stream contains the ack content delta before LLM chunks."""
+
+    async def fake_graph_safe(state: ChatState) -> None:
+        q = state["chunk_queue"]
+        await q.put(f'{{"type":"start","conversation_id":"{conv_id}","model":"{LOCAL_MODEL_CODE}"}}')
+        await q.put(json.dumps({"type": "content", "delta": _ALERT_ACK}))
+        await q.put('{"type":"content","delta":"LLM answer"}')
+        await q.put('{"type":"done","tokens_input":5,"tokens_output":3}')
+        await q.put(None)
+
+    with patch("app.agents.orchestrator._run_graph_safe", fake_graph_safe):
+        events = []
+        async for line in run_chat_stream(
+            session=mock_session,
+            user_id=user_id,
+            user=MagicMock(),
+            resolved_conversation_id=conv_id,
+            user_content="the server is down",
+            model_code=LOCAL_MODEL_CODE,
+            history=[],
+            n8n_route=True,
+        ):
+            events.append(json.loads(line.removeprefix("data: ").strip()))
+
+    content_events = [e for e in events if e["type"] == "content"]
+    assert len(content_events) == 2
+    assert "LINE alert" in content_events[0]["delta"]   # ack first
+    assert content_events[1]["delta"] == "LLM answer"   # LLM answer follows

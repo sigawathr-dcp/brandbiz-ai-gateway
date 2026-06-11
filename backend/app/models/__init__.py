@@ -1,8 +1,10 @@
+from app.models.api_key import ApiKey
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.classification import DataClassificationRule, DataTier
 from app.models.conversation import Conversation
 from app.models.department import Department, UserDepartment
+from app.models.file import File, FileChunk
 from app.models.message import Message
 from app.models.model_catalog import ModelCatalog
 from app.models.permission import DepartmentModelPermission, RoleModelPermission
@@ -11,6 +13,7 @@ from app.models.reveal import RevealRequest
 from app.models.user import User
 
 __all__ = [
+    "ApiKey",
     "AuditLog",
     "Base",
     "DataClassificationRule",
@@ -18,6 +21,8 @@ __all__ = [
     "Conversation",
     "Department",
     "UserDepartment",
+    "File",
+    "FileChunk",
     "Message",
     "ModelCatalog",
     "DepartmentModelPermission",

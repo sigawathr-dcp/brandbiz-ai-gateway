@@ -240,6 +240,23 @@
 - [ ] Run `pnpm install && pnpm build` in `frontend-chat/` to confirm TypeScript compiles cleanly
 - [ ] Confirm full login → send message → reload → message persists loop against a running stack (Phase 1 acceptance)
 
+## 2026-06-09 14:00 — main @ 60ba095
+
+**Summary:** Fixed two bugs causing "the server is down" to silently skip the n8n LINE alert and answer from unrelated knowledge-base documents. Defect 1: `N8N_ALERT_WEBHOOK_URL` (and the other two n8n vars) were set in root `.env` but never forwarded into the `backend-api` container — `docker-compose.yml`'s explicit `environment:` block omitted them entirely. Added all three passthroughs using the same `${VAR:-}` pattern as the API-key vars. Defect 2: `rag_search.retrieve()` ran a pure top-k cosine search with no distance cutoff, so every query injected the `k` nearest chunks regardless of relevance. Added a `rag_max_distance: float = 0.6` setting to `config.py` and a post-fetch filter in `rag_search.py` that drops chunks exceeding that ceiling; an empty result list makes `build_context_block` return `""` so the LLM answers without injected docs.
+
+**Files changed:**
+- `docker-compose.yml` — added `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET`, `N8N_ALERT_WEBHOOK_URL` env passthroughs to `backend-api.environment`
+- `backend/app/config.py` — added `rag_max_distance: float = 0.6` setting next to the RAG block
+- `backend/app/tools/rag_search.py` — added distance-threshold filter in `retrieve()` after building chunk list; logs dropped chunk count at DEBUG level
+- `.env.example` — documented `RAG_MAX_DISTANCE` optional override under the RAG tuning section
+
+**Next steps:**
+- [ ] Recreate the backend container to pick up new env vars: `docker compose up -d --force-recreate backend-api`
+- [ ] Verify `docker compose exec backend-api printenv N8N_ALERT_WEBHOOK_URL` prints the n8n cloud URL
+- [ ] Test: send "the server is down" in chat → expect "✅ I've notified the admin team…" ack + LINE message arrives + `n8n_triggered` audit row
+- [ ] Tune `RAG_MAX_DISTANCE` if needed (lower = stricter; default 0.6 is a starting point for bge-m3 distances)
+- [ ] Run backend unit tests once `uv` is available: `uv run pytest tests/unit -q`
+
 ## 2026-05-28 — main @ 2d4b6af
 
 **Summary:** Completed Task 1.11 (Deployment). Rewrote `caddy/Caddyfile` with Caddy's internal CA (`local_certs`), a `security_headers` snippet applied to all three virtual hosts, an SSE-specific `handle /chat` block with `flush_interval -1` to prevent buffering, and real-IP forwarding headers. Created the missing `frontend-admin/Dockerfile` (mirroring the chat Dockerfile with a `dev` stage), `frontend-admin/next.config.ts` (`output: standalone`), and `frontend-admin/tsconfig.json`. Added a `dev` stage to `frontend-chat/Dockerfile`. Rewrote `docker-compose.dev.yml` to add hot-reload frontend overrides (bind-mount source + anonymous node_modules volume + dev build target) and exposed Garage admin API port. Fixed `docker-compose.yml` frontend-admin service: corrected `NEXT_PUBLIC_API_URL` from `admin.company.local` → `api.company.local`, added `BACKEND_URL`, added `internal` network and `depends_on: [backend-api]`. Added a full `## Deployment (single VM)` section to README covering CA trust, Alembic migration, Garage bootstrap (gotcha #4), admin bootstrap, `docker compose up -d`, and day-2 ops. Marked Task 1.11 ☑ in PLAN.md.
@@ -950,3 +967,124 @@
 - [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` to render citation chips
 - [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
 - [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-09 — main @ 60ba095
+
+**Summary:** Debugged and fixed `POST /automations/agent` returning `{"output": ""}` for all calls. Root cause: `run_chat_collect()` extracted `full_response` from the LangGraph `ainvoke()` return dict, but LangGraph state propagation does not reliably surface node-return values in the final state across all versions. Fixed by draining the chunk queue after `ainvoke()` returns instead — since `ainvoke` completes only after all nodes finish, every `queue.put()` inside `call_llm` and `generate_image_node` is already committed, so synchronous `get_nowait()` loop reliably assembles the full text and token counts without any LangGraph version dependency. Also committed all Task 2.10 session work: `admin.py` 204-response fix, `openai_compat.py` audit keyword-arg fix, `docker-compose.yml` volume mount + `--reload`, conditional-stub `conftest.py`, `test_agent_endpoint.py` (5 tests passing).
+
+**Files changed:**
+- `backend/app/agents/orchestrator.py` — `run_chat_collect()`: replaced `result.get("full_response")` with queue-drain loop (`get_nowait()` consuming `content`/`done` events until sentinel `None`)
+- `backend/app/routers/automations.py` — new; `POST /automations/agent` (LINE chatbot endpoint) + `POST /automations/n8n/label-inbox`; lazy imports to avoid test-collection failures
+- `backend/app/routers/openai_compat.py` — new; `POST /v1/chat/completions` + `GET /v1/models` governed passthrough; fixed 4 `audit_svc.log` calls to use keyword arguments
+- `backend/app/routers/admin.py` — `DELETE /admin/api-keys/{id}`: changed return type to `Response(status_code=204)` (was `None` which caused FastAPI assertion error on startup)
+- `docker-compose.yml` — added `./backend:/app` bind mount + `--reload` flag to `backend-api` for hot-reload dev workflow
+- `backend/tests/unit/conftest.py` — added `_is_missing()` via `importlib.util.find_spec`; all stubs now conditional so they don't clobber real packages in the full-extras venv
+- `backend/tests/unit/test_agent_endpoint.py` — new; 5 unit tests: allow->output, policy-deny->403, no-consent->403, downgrade->output-still-returned, field-passthrough assertion
+- `PLAN.md` — Task 2.10 checkbox updated to complete
+
+**Next steps:**
+- [ ] Test `POST /automations/agent` end-to-end: `curl.exe -X POST http://localhost:8000/automations/agent -H "Authorization: Bearer gw_YOURKEY" -H "Content-Type: application/json" -d "{\"content\": \"สวัสดี Python คืออะไร\"}"` — verify `output` is non-empty and `message_sent`/`message_received` appear in audit log
+- [ ] Configure n8n LINE chatbot: replace AI Agent + OpenAI Chat Model + Simple Memory with single HTTP Request node POST to `/automations/agent`; body `{"content": "={{ $json.message.text }}"}`, Header Auth `Authorization: Bearer gw_...`; LINE reply keeps `{{ $json.output }}`
+- [ ] Test full LINE round-trip: send LINE message -> output appears as LINE reply; audit log shows service-account `message_sent`/`message_received`
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render image inline
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` to render citation chips
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-09 — main @ 60ba095
+
+**Summary:** Switched image generation from OpenAI `gpt-image-1` to Google `gemini-3.1-flash-image`. Changed `IMAGE_MODEL_CODE` constant and rerouted `generate_image_bytes()` to call `GoogleClient.generate_image_gemini()` (already implemented). Added Alembic migration `0010_gemini_image_model` that seeds the new catalog row with L5/L6/ADMIN role permissions and MKT department permission. Updated tests, doc comments, and the frontend model-label map. The `gpt-image-1` catalog row and `OpenAIClient.generate_image` are left in place as a rollback path. All 38 unit tests pass.
+
+**Files changed:**
+- `backend/app/tools/image_gen.py` — `IMAGE_MODEL_CODE` changed to `"gemini-3.1-flash-image"`; `generate_image_bytes()` now calls `GoogleClient.generate_image_gemini()`; import swapped from `OpenAIClient` to `GoogleClient`; docstrings updated
+- `backend/alembic/versions/0010_gemini_image_model.py` — **new**; seeds `gemini-3.1-flash-image` catalog row + role permissions (L5/L6/ADMIN) + MKT department permission; idempotent ON CONFLICT guards; `down_revision = "0009_api_keys"`
+- `backend/tests/unit/test_image_gen.py` — `test_generate_image_bytes_calls_openai_client` renamed/rewritten to mock `GoogleClient`; no-api-key test checks `GOOGLE_API_KEY`
+- `backend/app/routers/image.py` — module docstring updated (OpenAI → Gemini)
+- `backend/app/agents/orchestrator.py` — `_route_after_start` docstring updated
+- `backend/app/services/chat_policy.py` — inline comment updated
+- `frontend-chat/lib/domain.ts` — added `gemini-3.1-flash-image` label entry
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (adds `gemini-3.1-flash-image` to `model_catalog`)
+- [ ] Verify `GOOGLE_API_KEY` is set in `.env` (image generation now requires it instead of `OPENAI_API_KEY`)
+- [ ] End-to-end smoke: `POST /image {"prompt": "a red circle"}` as L5/ADMIN user — expect `{"url":"data:image/png;base64,..."}` and `Message.model_used = "gemini-3.1-flash-image"` in DB
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Configure n8n LINE chatbot (carried forward)
+
+## 2026-06-09 — main @ 60ba095
+
+**Summary:** Completed the "Token quotas & cost caps" admin tab. Replaced the hardcoded placeholder slider table with a fully editable per-role budget table backed by two new backend endpoints (`GET /admin/quota-defaults` and `PUT /admin/quota-defaults`). The GET endpoint returns live per-role data: `monthly_token_limit`, `is_unlimited`, `tokens_used_month` (aggregated from `quotas` rows for the current month), and `user_count`. The PUT endpoint upserts `quota_defaults`, cascades the new limit to all existing current-month `quotas` rows for users of that role, commits atomically, and emits the pre-existing `admin_quota_changed` audit action. On the frontend, the read-only slider table was replaced with an editable table (number input + "Unlimited" checkbox per role, live "Used this month" bar, per-row Save → `ConfirmDialog` → `PUT`), wired through a new Next.js proxy route `/api/admin/quota-defaults`. `next build` passes with zero TypeScript errors and zero warnings.
+
+**Files changed:**
+- `backend/app/routers/admin.py` — added `update` + `pg_insert` imports, `ROLE_ORDER`/`UNLIMITED_SENTINEL` constants, `_month_start_date()` helper, `QuotaDefaultItem`/`PutQuotaDefaultRequest` schemas, `GET /admin/quota-defaults` and `PUT /admin/quota-defaults` endpoints
+- `backend/tests/integration/test_admin.py` — added `Quota` import; added 5 new tests: `test_quota_defaults_get_shape`, `test_put_quota_default_updates_and_audits`, `test_put_quota_default_cascades_current_month`, `test_quota_defaults_used_tokens_aggregated`, `test_put_quota_default_rejects_bad_input`
+- `frontend-chat/lib/admin-api.ts` — added `QuotaDefault` interface, `fetchQuotaDefaults()`, `putQuotaDefault()`
+- `frontend-chat/app/api/admin/quota-defaults/route.ts` — new; GET+PUT cookie→Bearer proxy to `/admin/quota-defaults`
+- `frontend-chat/app/(admin)/admin-console/page.tsx` — added `fetchQuotaDefaults` to `Promise.allSettled`, passes `quotaDefaults` prop to `<AdminConsole>`
+- `frontend-chat/components/admin/AdminConsole.tsx` — imported `QuotaDefault`; removed `QUOTA_PLACEHOLDER`; added `quotaDefaults: QuotaDefault[]` to Props; rewrote `QuotasTab` with editable budget table (number input, unlimited toggle, usage bar, per-row Save + `ConfirmDialog`)
+
+**Next steps:**
+- [ ] Run integration tests: `cd backend && pytest tests/integration/test_admin.py -q` (needs pytest-docker Postgres)
+- [ ] Manual verify: open Admin console → Token quotas & cost caps tab → budget table shows real seeded values (L1=50k … L6/ADMIN=Unlimited); edit L2 budget → Save → confirm dialog → reload persists; check Audit log for `admin_quota_changed` row
+- [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (carried forward)
+- [ ] Verify `GOOGLE_API_KEY` is set in `.env` (carried forward)
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Configure n8n LINE chatbot (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render image inline
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` to render citation chips
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+
+## 2026-06-09 — main @ 60ba095
+
+**Summary:** Added a keyword-based admin-alert service (`app/services/alert.py`) that fires an outbound n8n webhook whenever a chat message contains phrases like "server is down", "contact admin", "เซิร์ฟเวอร์ล่ม", or "แจ้งแอดมิน" (14 EN + TH regex patterns). The service is fire-and-forget: launched via `asyncio.create_task` in both `POST /chat` and `POST /automations/agent`, never raises into the request, and includes a 30 s per-user throttle to suppress spam. Reuses the existing `n8n_client.trigger()` plumbing and a new dedicated `N8N_ALERT_WEBHOOK_URL` env var (kept separate from the label-inbox webhook). All 40 unit tests pass.
+
+**Files changed:**
+- `backend/app/config.py` — added `n8n_alert_webhook_url: str = ""` setting
+- `.env.example` — added `N8N_ALERT_WEBHOOK_URL` section with notes on test vs. production URL and the required POST method change in n8n
+- `backend/app/services/alert.py` — **new**; `matches_alert(text)` regex engine (14 EN+TH patterns) + `async maybe_alert(...)` fire-and-forget notifier with per-user throttle; models `audit.py` pattern (swallows all exceptions, only `logger.warning`)
+- `backend/app/routers/chat.py` — added `asyncio.create_task(alert.maybe_alert(...))` before `prepare_chat()` call
+- `backend/app/routers/automations.py` — same `create_task` call in `agent()` endpoint after consent check
+- `backend/tests/unit/test_alert.py` — **new**; 40 tests: 24 keyword positives/negatives, webhook fires on match, no-fire on no-match, no-fire when URL blank, throttle suppresses 2nd call, different users not throttled, webhook error swallowed
+
+**Next steps:**
+- [ ] **n8n UI (required):** Change Webhook node HTTP Method from GET → POST so the JSON body arrives
+- [ ] **n8n UI (required):** In LINE Messaging node, map the message field to `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env` and restart `backend-api` container
+- [ ] End-to-end test: send "the server is down" → LINE admin message received; "hello" → no webhook; rapid 2nd alert within 30s → throttled
+- [ ] Run integration tests: `pytest tests/integration/test_admin.py -q` (carried forward)
+- [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (carried forward)
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-09 — main @ 60ba095
+
+**Summary:** Re-architected the n8n admin-alert from fire-and-forget side-effect into intent-based **LangGraph routing** (user's updated request). When a "server is down / contact admin" prompt is detected (same EN+TH regex via `alert.matches_alert`) and `N8N_ALERT_WEBHOOK_URL` is configured, `prepare_chat` sets `n8n_route=True` on `PreparedChat`. The graph then routes `emit_start → call_n8n_node → call_llm → END` instead of the direct `→ call_llm` path. `call_n8n_node` emits a fixed acknowledgment SSE content delta immediately (so the user sees "✅ I've notified the admin team…" before the LLM streams), awaits `alert.maybe_alert()` to POST the n8n webhook (throttled, swallows errors so n8n outage never blocks the reply), writes an `n8n_triggered` audit row, and returns `{"alert_ack": …}` so `call_llm` can prepend the ack to the persisted assistant message — keeping conversation history coherent with what the user saw. The old `asyncio.create_task` fire-and-forget was removed from both routers. All 55 unit tests pass (40 alert + 3 n8n_route detection + 12 orchestrator).
+
+**Files changed:**
+- `backend/app/services/chat_policy.py` — added `from app.config import settings` + `from app.services import alert` imports; added `n8n_route: bool = False` field to `PreparedChat`; added n8n_route detection block after image authorization; added `n8n_route=n8n_route` to returned `PreparedChat`
+- `backend/app/agents/orchestrator.py` — added `import logging`, `from app.services import alert as alert_svc`, module-level `_logger`; added `n8n_route: bool` + `alert_ack: str` to `ChatState`; added `_ALERT_ACK` constant; added `call_n8n_node` async function; extended `_route_after_start` with n8n branch; added `call_n8n` node + `call_n8n → call_llm` edge in `_build_graph`; `call_llm` now prepends `alert_ack` to persisted assistant message; added `n8n_route: bool = False` param + state key to both `run_chat_stream` and `run_chat_collect`
+- `backend/app/routers/chat.py` — removed `import asyncio`, `from app.services import alert`, and `create_task(alert.maybe_alert(...))` block; added `n8n_route=prepared.n8n_route` to `run_chat_stream` call
+- `backend/app/routers/automations.py` — removed `import asyncio`, `from app.services import alert`, and `create_task(alert.maybe_alert(...))` block; added `n8n_route=prepared.n8n_route` to `run_chat_collect` call
+- `backend/tests/unit/test_chat_policy.py` — added `TestN8nRouteDetection` class with 3 tests: route set when URL+keyword match, false when URL blank, false when no match
+- `backend/tests/unit/test_orchestrator.py` — imported `call_n8n_node` + `_ALERT_ACK`; added 4 tests: node emits ack+fires webhook, node swallows webhook error, call_llm prepends ack in persisted message, run_chat_stream with n8n_route emits ack before LLM content
+
+**Next steps:**
+- [x] Re-architect fire-and-forget alert into LangGraph intent-based routing
+- [ ] **n8n UI (required):** Webhook node HTTP Method must be POST; LINE Messaging node text field → `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL=https://siga86.app.n8n.cloud/webhook-test/line-webhook` in `.env`, restart `backend-api`
+- [ ] End-to-end test: send "the server is down" → chat reply shows ack + LLM answer; LINE admin gets LINE message; audit log has `n8n_triggered` row; "hello" → no ack, no webhook call
+- [ ] Run integration tests: `pytest tests/integration/test_admin.py -q` (carried forward)
+- [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (carried forward)
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)

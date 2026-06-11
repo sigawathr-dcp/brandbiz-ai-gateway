@@ -9,7 +9,19 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.config import settings
 from app.context import request_ip, request_ua
 from app.db import engine, session_factory
-from app.routers import admin, auth, chat, conversations, models as models_router, quota as quota_router, reveal
+from app.routers import (
+    admin,
+    auth,
+    automations,
+    chat,
+    conversations,
+    files as files_router,
+    image as image_router,
+    models as models_router,
+    openai_compat,
+    quota as quota_router,
+    reveal,
+)
 import app.services.classifier as classifier
 
 _log = logging.getLogger(__name__)
@@ -82,10 +94,15 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(chat.router)
 app.include_router(conversations.router)
+app.include_router(files_router.router)
+app.include_router(image_router.router)
 app.include_router(models_router.router)
 app.include_router(quota_router.router)
 app.include_router(reveal.router)
 app.include_router(admin.router)
+# n8n integration — Part A (OpenAI-compat passthrough) and Part B (outbound triggers)
+app.include_router(openai_compat.router)
+app.include_router(automations.router)
 
 
 @app.get("/health")

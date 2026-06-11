@@ -90,20 +90,28 @@ async def agent(
         requested_model=body.model,
     )
 
-    result = await run_chat_collect(
-        session=session,
-        user_id=user.id,
-        user=user,
-        resolved_conversation_id=prepared.resolved_conversation_id,
-        user_content=body.content,
-        model_code=prepared.model_code,
-        history=prepared.history,
-        downgrade_to_local=prepared.downgrade_to_local,
-        reasons=prepared.reasons,
-        image_model_code=prepared.image_model_code,
-        rag_context=prepared.rag_context,
-        citations=prepared.citations,
-    )
+    try:
+        result = await run_chat_collect(
+            session=session,
+            user_id=user.id,
+            user=user,
+            resolved_conversation_id=prepared.resolved_conversation_id,
+            user_content=body.content,
+            model_code=prepared.model_code,
+            history=prepared.history,
+            downgrade_to_local=prepared.downgrade_to_local,
+            reasons=prepared.reasons,
+            image_model_code=prepared.image_model_code,
+            n8n_route=prepared.n8n_route,
+            rag_context=prepared.rag_context,
+            citations=prepared.citations,
+        )
+    except RuntimeError as exc:
+        # A graph node failed (e.g. image generation with no OPENAI_API_KEY).
+        # Surface it as 502 so the caller (n8n) sees a real failure rather than
+        # a 200 with an empty output field.
+        logger.warning("agent run failed: %s", exc)
+        raise HTTPException(status_code=502, detail=str(exc))
 
     return AgentResponse(
         output=result["output"],

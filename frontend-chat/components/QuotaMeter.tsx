@@ -16,6 +16,12 @@ interface QuotaMeterProps {
   pollInterval?: number
 }
 
+function fmt(n: number) {
+  return n >= 1_000_000
+    ? (n / 1_000_000).toFixed(2) + 'M'
+    : Math.round(n / 1000) + 'k'
+}
+
 export default function QuotaMeter({ refreshKey = 0, pollInterval = 0 }: QuotaMeterProps) {
   const [quota, setQuota] = useState<QuotaStatus | null>(null)
 
@@ -36,37 +42,48 @@ export default function QuotaMeter({ refreshKey = 0, pollInterval = 0 }: QuotaMe
 
   if (!quota || quota.tokens_limit === 0) return null
 
-  const pct = Math.min(100, Math.round((quota.tokens_used / quota.tokens_limit) * 100))
-  const usedK = (quota.tokens_used / 1000).toFixed(1)
-  const limitK = (quota.tokens_limit / 1000).toFixed(0)
-  const cost = parseFloat(quota.cost_used_usd).toFixed(2)
-  const barColor = pct >= 90 ? 'var(--danger)' : pct >= 70 ? 'var(--warning)' : 'var(--success)'
+  const pct = Math.min(100, (quota.tokens_used / quota.tokens_limit) * 100)
+  const warn = pct > 80
+  const barColor = pct >= 90 ? 'var(--t4)' : pct >= 70 ? 'var(--t3)' : 'var(--accent)'
 
   return (
-    <div style={{ minWidth: 100 }}>
+    <div style={{
+      padding: '12px 14px',
+      border: '1px solid var(--line)',
+      borderRadius: 'var(--r-md)',
+      background: 'var(--surface)',
+    }}>
       <div style={{
         display: 'flex',
         justifyContent: 'space-between',
-        fontSize: 10,
-        color: 'var(--muted)',
-        marginBottom: 4,
+        alignItems: 'baseline',
+        marginBottom: 8,
       }}>
-        <span>{usedK}k / {limitK}k tk</span>
-        <span>${cost}</span>
+        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>External token budget</span>
+        <span style={{
+          fontFamily: 'var(--font-mono)',
+          fontSize: 11.5,
+          color: warn ? 'var(--t3)' : 'var(--ink-3)',
+        }}>
+          {fmt(quota.tokens_used)}<span style={{ color: 'var(--ink-4)' }}> / {fmt(quota.tokens_limit)}</span>
+        </span>
       </div>
       <div style={{
-        height: 3,
-        background: 'var(--border)',
-        borderRadius: 'var(--radius-full)',
+        height: 6,
+        borderRadius: 99,
+        background: 'var(--surface-sunk)',
         overflow: 'hidden',
       }}>
         <div style={{
+          width: pct + '%',
           height: '100%',
-          width: `${pct}%`,
+          borderRadius: 99,
           background: barColor,
-          borderRadius: 'var(--radius-full)',
-          transition: 'width 0.3s ease',
+          transition: 'width .5s cubic-bezier(.2,.8,.2,1)',
         }} />
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 7 }}>
+        Resets 1 Jul · local model is free
       </div>
     </div>
   )

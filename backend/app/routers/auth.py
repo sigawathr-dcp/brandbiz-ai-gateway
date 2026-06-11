@@ -122,6 +122,7 @@ async def dev_login(
         )
         session.add(user)
     else:
+        user.role = body.role
         user.last_login_at = now
 
     await session.commit()

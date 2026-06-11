@@ -29,17 +29,37 @@ class Settings(BaseSettings):
     llm_primary_url: str = "http://llamacpp-primary:8080"
     llm_primary_model: str = "qwen2.5-14b-local"
     llm_embed_url: str = "http://llamacpp-embed:8081"
+    # Embedding model name (must match `ollama list` output on the embed server)
+    llm_embed_model: str = "bge-m3:latest"
+
+    # How long Ollama keeps a model loaded in VRAM after a request (Ollama keep_alive param).
+    # "0" = unload immediately (share VRAM across models on demand).
+    # "-1" = keep forever. "5m" = keep 5 minutes. Passed verbatim to Ollama.
+    llm_keep_alive: str = "0"
 
     # Local LLM reliability knobs (override via env; defaults match previous hardcoded values)
     llm_connect_timeout: float = 10.0   # seconds to establish TCP + TLS
     llm_read_timeout: float = 120.0     # seconds waiting for streaming tokens
     llm_connect_retries: int = 3        # connect-phase retries before giving up
 
+    # RAG / Knowledge base
+    rag_top_k: int = 5                         # number of chunks to retrieve per query
+    rag_chunk_tokens: int = 500                # target chunk size in tokens (~4 chars/token)
+    rag_chunk_overlap: int = 50                # overlap between adjacent chunks (in tokens)
+    rag_max_distance: float = 0.6              # cosine distance ceiling; chunks above this are dropped as irrelevant
+    file_storage_dir: str = "./data/files"     # local blob storage root (volume-mounted)
+    max_upload_bytes: int = 50 * 1024 * 1024   # 50 MB per file
+
     # External APIs (Phase 2+)
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     google_api_key: str = ""
     perplexity_api_key: str = ""
+
+    # n8n outbound webhook — leave blank to disable all Gateway→n8n triggers.
+    # Both the admin LINE alert (server-down keywords) and the label-inbox trigger
+    # post to this single URL with distinct "action" fields so n8n can branch.
+    n8n_webhook_url: str = ""
 
     # Cookie settings
     cookie_domain: str = ""

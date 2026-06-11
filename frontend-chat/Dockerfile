@@ -20,6 +20,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ARG NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+ARG BACKEND_URL=http://backend-api:8000
+ENV BACKEND_URL=$BACKEND_URL
 RUN pnpm build
 
 FROM base AS runner

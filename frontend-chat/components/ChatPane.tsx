@@ -5,11 +5,13 @@ import { useRouter } from 'next/navigation'
 import TierBadge from './TierBadge'
 import ModelPicker from './ModelPicker'
 import { Ic } from './ui/Icon'
+import UiTierBadge from './ui/TierBadge'
+import { detectTier } from '@/lib/classifier'
+import { TIERS } from '@/lib/domain'
 import type { TierKey } from '@/lib/domain'
 
 // ---------------------------------------------------------------------------
-// Markdown renderer — no external deps. Covers headings, fenced code, lists,
-// hr, bold, italic, inline code. Uses CSS tokens for light/dark compatibility.
+// Markdown renderer — no external deps.
 // ---------------------------------------------------------------------------
 
 function parseInline(text: string): React.ReactNode[] {
@@ -25,9 +27,9 @@ function parseInline(text: string): React.ReactNode[] {
       result.push(
         <code key={idx++} style={{
           background: 'var(--surface-2)',
-          color: 'var(--text)',
+          color: 'var(--ink)',
           padding: '1px 5px',
-          borderRadius: 'var(--radius-xs)',
+          borderRadius: 4,
           fontFamily: 'var(--font-mono)',
           fontSize: '0.88em',
         }}>
@@ -48,6 +50,7 @@ type MdBlock =
   | { t: 'ul'; items: string[] }
   | { t: 'ol'; items: string[] }
   | { t: 'code'; lang: string; code: string }
+  | { t: 'img'; alt: string; src: string }
   | { t: 'rule' }
   | { t: 'blank' }
 
@@ -77,6 +80,8 @@ function parseBlocks(src: string): MdBlock[] {
       while (i < lines.length && /^\d+\. /.test(lines[i])) { items.push(lines[i].replace(/^\d+\. /, '')); i++ }
       blocks.push({ t: 'ol', items }); continue
     }
+    const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)/)
+    if (imgMatch) { blocks.push({ t: 'img', alt: imgMatch[1], src: imgMatch[2] }); i++; continue }
     if (line.trim() === '') { blocks.push({ t: 'blank' }); i++; continue }
     const para: string[] = []
     while (
@@ -104,7 +109,7 @@ function MarkdownContent({ text }: { text: string }) {
               <div key={i} style={{
                 margin: '8px 0 4px',
                 fontWeight: 600,
-                color: 'var(--text)',
+                color: 'var(--ink)',
                 fontSize: b.level === 1 ? '1.12em' : b.level === 2 ? '1.04em' : '0.97em',
               }}>
                 {parseInline(b.text)}
@@ -127,22 +132,31 @@ function MarkdownContent({ text }: { text: string }) {
           case 'code':
             return (
               <pre key={i} style={{
-                background: 'var(--bg)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius)',
+                background: 'var(--surface-sunk)',
+                border: '1px solid var(--line)',
+                borderRadius: 'var(--r-md)',
                 padding: '10px 14px',
                 overflowX: 'auto',
                 margin: '6px 0',
                 fontSize: '0.85em',
                 fontFamily: 'var(--font-mono)',
-                color: 'var(--text-2)',
+                color: 'var(--ink-2)',
                 lineHeight: 1.6,
               }}>
                 <code>{b.code}</code>
               </pre>
             )
+          case 'img':
+            return (
+              <img
+                key={i}
+                src={b.src}
+                alt={b.alt}
+                style={{ maxWidth: '100%', borderRadius: 8, display: 'block', margin: '8px 0' }}
+              />
+            )
           case 'rule':
-            return <hr key={i} style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '8px 0' }} />
+            return <hr key={i} style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '8px 0' }} />
           case 'blank':
             return <div key={i} style={{ height: 6 }} />
           default:
@@ -154,7 +168,7 @@ function MarkdownContent({ text }: { text: string }) {
 }
 
 // ---------------------------------------------------------------------------
-// Thinking / loading indicator
+// ThinkingDots
 // ---------------------------------------------------------------------------
 
 function ThinkingDots() {
@@ -162,42 +176,80 @@ function ThinkingDots() {
     <div style={{
       display: 'inline-flex',
       alignItems: 'center',
-      gap: 4,
+      gap: 6,
       fontSize: 12,
-      color: 'var(--muted)',
-      fontStyle: 'italic',
+      color: 'var(--ink-3)',
     }}>
-      <span>routing through the policy engine</span>
       {[0, 1, 2].map(n => (
         <span
           key={n}
           style={{
             display: 'inline-block',
-            width: 4,
-            height: 4,
-            borderRadius: 'var(--radius-full)',
-            background: 'var(--muted)',
+            width: 5,
+            height: 5,
+            borderRadius: '50%',
+            background: 'var(--ink-3)',
             animation: 'blink 1.2s step-end infinite',
-            animationDelay: `${n * 0.2}s`,
+            animationDelay: `${n * 0.25}s`,
           }}
         />
       ))}
+      <span style={{ marginLeft: 2, fontStyle: 'italic' }}>routing through the policy engine…</span>
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Welcome / empty-state suggestion cards
+// PolicyHint — appears above composer when tier ≥ T2
+// ---------------------------------------------------------------------------
+
+function PolicyHint({ tier, mode }: { tier: TierKey; mode: 'banner' | 'badge' | 'subtle' }) {
+  if (tier === 'T1') return null
+  const t = TIERS[tier]
+  if (mode === 'subtle') return null
+  if (mode === 'badge') {
+    return (
+      <div style={{ padding: '0 0 8px' }}>
+        <UiTierBadge tier={tier} mode="subtle" />
+      </div>
+    )
+  }
+  // banner (default)
+  return (
+    <div style={{
+      display: 'flex',
+      alignItems: 'flex-start',
+      gap: 9,
+      padding: '10px 14px',
+      marginBottom: 10,
+      background: t.bg,
+      borderRadius: 'var(--r-md)',
+      fontSize: 12.5,
+      color: 'var(--ink-2)',
+      lineHeight: 1.4,
+      border: `1px solid ${t.color}30`,
+    }}>
+      <Ic.info size={14} style={{ color: t.color, flexShrink: 0, marginTop: 1 }} />
+      <span>
+        <strong style={{ color: t.color }}>Classified as {tier}</strong>
+        {' · '}{t.description}
+      </span>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Welcome / empty-state
 // ---------------------------------------------------------------------------
 
 const SUGGESTIONS = [
-  { icon: <Ic.FileText size={16} />, label: 'Summarize a document',    prompt: 'Please summarize the following document for me:\n\n' },
-  { icon: <Ic.Zap       size={16} />, label: 'Write code',             prompt: 'Write a function that ' },
-  { icon: <Ic.TrendingUp size={16} />, label: 'Analyze data',          prompt: 'Analyze the following data and give me key insights:\n\n' },
-  { icon: <Ic.MessageSquare size={16} />, label: 'Draft an email',     prompt: 'Draft a professional email that ' },
+  { icon: 'message' as const, label: 'Draft an email',         prompt: 'Write a professional email to ' },
+  { icon: 'search' as const,  label: 'Summarise a document',   prompt: 'Summarise the following document:\n\n' },
+  { icon: 'cpu' as const,     label: 'Generate code',          prompt: 'Write a function in Python that ' },
+  { icon: 'dollar' as const,  label: 'Analyse an expense',     prompt: 'Analyse this expense report:\n\n' },
 ]
 
-function Welcome({ onSelect }: { onSelect: (text: string) => void }) {
+function Welcome({ firstName, onSelect }: { firstName: string; onSelect: (text: string) => void }) {
   return (
     <div style={{
       flex: 1,
@@ -208,56 +260,73 @@ function Welcome({ onSelect }: { onSelect: (text: string) => void }) {
       padding: '40px 24px',
       animation: 'fadeIn 0.3s ease',
     }}>
+      {/* Shield tile */}
       <div style={{
         width: 52,
         height: 52,
-        borderRadius: 'var(--radius)',
-        background: 'var(--accent-subtle)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginBottom: 16,
+        borderRadius: 'var(--r-lg)',
+        background: 'var(--accent)',
+        color: '#fff',
+        display: 'grid',
+        placeItems: 'center',
+        marginBottom: 20,
+        boxShadow: '0 4px 16px rgba(79,70,229,.28)',
       }}>
-        <Ic.Cpu size={26} style={{ color: 'var(--accent)' }} />
+        <Ic.shield size={28} strokeWidth={2} />
       </div>
-      <h2 style={{ fontSize: 20, fontWeight: 600, color: 'var(--text)', margin: '0 0 6px' }}>
-        AI Gateway
+
+      {/* Thai greeting */}
+      <h2 style={{ fontSize: 21, fontWeight: 700, color: 'var(--ink)', margin: '0 0 6px', letterSpacing: '-.01em' }}>
+        สวัสดี{firstName ? `, ${firstName}` : ''} 👋
       </h2>
-      <p style={{ fontSize: 13, color: 'var(--muted)', margin: '0 0 28px', textAlign: 'center', maxWidth: 320 }}>
-        Your messages are classified, routed through the policy engine, and encrypted before storage.
+      <p style={{ fontSize: 13, color: 'var(--ink-3)', margin: '0 0 28px', textAlign: 'center', maxWidth: 340, lineHeight: 1.6 }}>
+        Every message is classified, routed through the policy engine, and end-to-end encrypted before storage.
       </p>
+
+      {/* 2×2 suggestion grid */}
       <div style={{
         display: 'grid',
         gridTemplateColumns: 'repeat(2, 1fr)',
         gap: 10,
         width: '100%',
-        maxWidth: 480,
+        maxWidth: 500,
       }}>
-        {SUGGESTIONS.map(s => (
-          <button
-            key={s.label}
-            type="button"
-            onClick={() => onSelect(s.prompt)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              padding: '12px 14px',
-              background: 'var(--surface)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius)',
-              color: 'var(--text-2)',
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: 'pointer',
-              textAlign: 'left',
-              transition: 'border-color 0.15s, background 0.15s',
-            }}
-          >
-            <span style={{ color: 'var(--accent)', flexShrink: 0 }}>{s.icon}</span>
-            {s.label}
-          </button>
-        ))}
+        {SUGGESTIONS.map(s => {
+          const IconComp = Ic[s.icon]
+          return (
+            <button
+              key={s.label}
+              type="button"
+              onClick={() => onSelect(s.prompt)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '13px 15px',
+                background: 'var(--surface)',
+                border: '1px solid var(--line)',
+                borderRadius: 'var(--r-md)',
+                color: 'var(--ink-2)',
+                fontSize: 13,
+                fontWeight: 500,
+                cursor: 'pointer',
+                textAlign: 'left',
+                boxShadow: 'var(--shadow-1)',
+              }}
+              onMouseEnter={e => {
+                e.currentTarget.style.borderColor = 'var(--accent)'
+                e.currentTarget.style.background = 'var(--accent-weak)'
+              }}
+              onMouseLeave={e => {
+                e.currentTarget.style.borderColor = 'var(--line)'
+                e.currentTarget.style.background = 'var(--surface)'
+              }}
+            >
+              {IconComp && <IconComp size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />}
+              {s.label}
+            </button>
+          )
+        })}
       </div>
     </div>
   )
@@ -270,6 +339,7 @@ function Welcome({ onSelect }: { onSelect: (text: string) => void }) {
 interface Message {
   role: 'user' | 'assistant'
   content: string
+  imageUrl?: string
   model?: string
   downgraded?: boolean
   reason?: string
@@ -294,9 +364,31 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
   const [isStreaming, setIsStreaming]         = useState(false)
   const [currentConvId, setCurrentConvId]     = useState<string | null>(conversationId)
   const [selectedModel, setSelectedModel]     = useState('auto')
+  const [firstName, setFirstName]             = useState('')
+  const [tierComms, setTierComms]             = useState<'banner' | 'badge' | 'subtle'>('banner')
   const router = useRouter()
-  const bottomRef  = useRef<HTMLDivElement>(null)
+  const bottomRef   = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // Fetch user first name for welcome greeting
+  useEffect(() => {
+    fetch('/api/me')
+      .then(r => r.ok ? r.json() : null)
+      .then((d: { display_name?: string; email?: string } | null) => {
+        if (!d) return
+        const name = d.display_name ?? d.email ?? ''
+        setFirstName(name.split(/[\s@]/)[0])
+      })
+      .catch(() => {})
+  }, [])
+
+  // Read tierComms preference from localStorage (set by TweaksPanel)
+  useEffect(() => {
+    try {
+      const stored = localStorage.getItem('tweak-tier-comms') as 'banner' | 'badge' | 'subtle' | null
+      if (stored) setTierComms(stored)
+    } catch { /* ignore */ }
+  }, [])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -312,6 +404,9 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
     el.style.height = 'auto'
     el.style.height = Math.min(el.scrollHeight, 180) + 'px'
   }, [])
+
+  // Live tier classification of composer input (display-only)
+  const liveTier = input.trim().length > 2 ? detectTier(input) : null
 
   async function sendMessage() {
     const content = input.trim()
@@ -333,6 +428,7 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
     let turnTier: TierKey | undefined
     let turnTokensIn: number | undefined
     let turnTokensOut: number | undefined
+    let turnImageUrl: string | undefined
 
     try {
       const res = await fetch('/api/chat', {
@@ -373,6 +469,7 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
               message?: string
               tokens_input?: number
               tokens_output?: number
+              url?: string
             }
 
             if (event.type === 'start') {
@@ -383,7 +480,6 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
               if (event.model) {
                 turnModel = event.model
                 setPendingModel(event.model)
-                // Default tier — external model allowed means T1/T2
                 turnTier = 'T1'
                 setPendingTier('T1')
               }
@@ -392,15 +488,15 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
               setPendingDowngraded(true)
               if (event.reason) { turnReason = event.reason; setPendingReason(event.reason) }
               if (event.model)  { turnModel = event.model;   setPendingModel(event.model) }
-              // Infer tier from reason
               if (event.reason === 'tier_blocks_external') {
                 turnTier = 'T3'
                 setPendingTier('T3')
               } else {
-                // Role-blocked — not a tier issue; clear tier badge
                 turnTier = undefined
                 setPendingTier(undefined)
               }
+            } else if (event.type === 'image' && event.url) {
+              turnImageUrl = event.url
             } else if (event.type === 'content' && event.delta) {
               fullResponse += event.delta
               setStreamingContent(fullResponse)
@@ -412,6 +508,7 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
                 {
                   role: 'assistant',
                   content: fullResponse,
+                  imageUrl: turnImageUrl,
                   model: turnModel,
                   downgraded: turnDowngraded || undefined,
                   reason: turnReason,
@@ -460,51 +557,79 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
       background: 'var(--bg)',
     }}>
 
+      {/* Header bar */}
+      <div style={{
+        flexShrink: 0,
+        height: 48,
+        borderBottom: '1px solid var(--line)',
+        background: 'var(--surface)',
+        display: 'flex',
+        alignItems: 'center',
+        padding: '0 20px',
+        gap: 10,
+      }}>
+        <span style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 7,
+          fontSize: 12.5,
+          fontWeight: 600,
+          color: 'var(--t1)',
+        }}>
+          <Ic.shield size={15} strokeWidth={2.1} />
+          Policy gateway active
+          <span style={{ fontWeight: 400, color: 'var(--ink-3)', fontSize: 12 }}>
+            · every message is classified before it routes
+          </span>
+        </span>
+      </div>
+
       {/* Message list */}
       <div style={{
         flex: 1,
         overflowY: 'auto',
-        padding: isEmpty ? 0 : '20px 0',
+        padding: isEmpty ? 0 : '24px 0',
         display: 'flex',
         flexDirection: 'column',
       }}>
         {isEmpty
-          ? <Welcome onSelect={t => { setInput(t); setTimeout(() => { textareaRef.current?.focus(); autoResize() }, 0) }} />
+          ? <Welcome firstName={firstName} onSelect={t => { setInput(t); setTimeout(() => { textareaRef.current?.focus(); autoResize() }, 0) }} />
           : (
-            <div style={{ maxWidth: 760, width: '100%', margin: '0 auto', padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ maxWidth: 760, width: '100%', margin: '0 auto', padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
               {messages.map((msg, i) => (
                 msg.role === 'user'
                   ? (
-                    <div key={i} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    /* User bubble — right-aligned, accent */
+                    <div key={i} style={{ display: 'flex', justifyContent: 'flex-end', animation: 'fadeUp 0.2s ease' }}>
                       <div style={{
                         maxWidth: '72%',
-                        padding: '10px 14px',
-                        borderRadius: 'var(--radius-lg)',
+                        padding: '11px 16px',
+                        borderRadius: '16px 16px 4px 16px',
                         background: 'var(--accent)',
                         color: '#fff',
                         fontSize: 14,
                         lineHeight: 1.6,
                         wordBreak: 'break-word',
                         whiteSpace: 'pre-wrap',
-                        animation: 'fadeUp 0.2s ease',
                       }}>
                         {msg.content}
                       </div>
                     </div>
                   )
                   : (
-                    <div key={i} style={{ display: 'flex', flexDirection: 'column', animation: 'fadeUp 0.2s ease' }}>
+                    /* Assistant — body text + meta footer */
+                    <div key={i} style={{ display: 'flex', flexDirection: 'column', animation: 'fadeUp 0.2s ease', maxWidth: '88%' }}>
                       <div style={{
-                        padding: '14px 16px',
-                        background: 'var(--surface)',
-                        border: '1px solid var(--border)',
-                        borderRadius: 'var(--radius-lg)',
                         fontSize: 14,
-                        lineHeight: 1.65,
-                        color: 'var(--text)',
+                        lineHeight: 1.7,
+                        color: 'var(--ink)',
                         wordBreak: 'break-word',
+                        paddingBottom: 2,
                       }}>
-                        <MarkdownContent text={msg.content} />
+                        {msg.imageUrl
+                          ? <img src={msg.imageUrl} alt="Generated image" style={{ maxWidth: '100%', borderRadius: 8, display: 'block' }} />
+                          : <MarkdownContent text={msg.content} />
+                        }
                       </div>
                       {msg.model && (
                         <TierBadge
@@ -522,16 +647,14 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
 
               {/* Streaming assistant message */}
               {(streamingContent || (isStreaming && !streamingContent)) && (
-                <div style={{ display: 'flex', flexDirection: 'column', animation: 'fadeUp 0.15s ease' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', animation: 'fadeUp 0.15s ease', maxWidth: '88%' }}>
                   <div style={{
-                    padding: '14px 16px',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 'var(--radius-lg)',
                     fontSize: 14,
-                    lineHeight: 1.65,
-                    color: 'var(--text)',
+                    lineHeight: 1.7,
+                    color: 'var(--ink)',
                     wordBreak: 'break-word',
+                    paddingBottom: 2,
+                    minHeight: 28,
                   }}>
                     {streamingContent
                       ? (
@@ -566,28 +689,28 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
             </div>
           )
         }
-
       </div>
 
-      {/* Composer */}
+      {/* Composer area */}
       <div style={{
         flexShrink: 0,
-        padding: '12px 20px 16px',
-        borderTop: '1px solid var(--border)',
-        background: 'var(--surface)',
+        padding: '10px 20px 16px',
+        background: 'var(--bg)',
       }}>
-        <div style={{
-          maxWidth: 760,
-          margin: '0 auto',
-        }}>
+        <div style={{ maxWidth: 760, margin: '0 auto' }}>
+
+          {/* Policy hint (above composer) */}
+          {liveTier && liveTier.tier !== 'T1' && (
+            <PolicyHint tier={liveTier.tier} mode={tierComms} />
+          )}
+
           {/* Composer card */}
           <div style={{
-            background: 'var(--bg)',
-            border: '1px solid var(--border-2)',
-            borderRadius: 'var(--radius-xl)',
+            background: 'var(--surface)',
+            border: '1px solid var(--line)',
+            borderRadius: 'var(--r-xl)',
+            boxShadow: 'var(--shadow-2)',
             overflow: 'hidden',
-            boxShadow: 'var(--shadow-sm)',
-            transition: 'border-color 0.15s',
           }}>
             {/* Textarea */}
             <textarea
@@ -601,18 +724,19 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
               style={{
                 display: 'block',
                 width: '100%',
-                padding: '13px 16px 4px',
+                padding: '14px 16px 6px',
                 background: 'transparent',
                 border: 'none',
-                color: 'var(--text)',
+                color: 'var(--ink)',
                 fontSize: 14,
                 lineHeight: 1.6,
                 resize: 'none',
                 outline: 'none',
-                minHeight: 44,
+                minHeight: 46,
                 maxHeight: 180,
                 overflowY: 'auto',
                 fontFamily: 'inherit',
+                boxSizing: 'border-box',
               }}
             />
 
@@ -623,29 +747,66 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
               gap: 8,
               padding: '6px 10px 10px',
             }}>
-              <ModelPicker value={selectedModel} onChange={setSelectedModel} />
+              {/* Live tier chip (left side) */}
+              {liveTier && liveTier.tier !== 'T1' ? (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: TIERS[liveTier.tier].color,
+                  background: TIERS[liveTier.tier].bg,
+                  padding: '3px 10px',
+                  borderRadius: 99,
+                  transition: 'all 0.2s',
+                  userSelect: 'none',
+                }}>
+                  <Ic.shield size={11} strokeWidth={2.2} />
+                  classified as {liveTier.tier}
+                </span>
+              ) : (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11.5,
+                  color: 'var(--ink-4)',
+                  userSelect: 'none',
+                }}>
+                  <Ic.shield size={11} strokeWidth={1.8} />
+                  T1 · General
+                </span>
+              )}
+
               <div style={{ flex: 1 }} />
+
+              <ModelPicker value={selectedModel} onChange={setSelectedModel} />
+
+              {/* Send button — 40×40 rounded */}
               <button
                 type="button"
                 onClick={sendMessage}
                 disabled={isStreaming || !input.trim()}
+                title="Send"
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  padding: '6px 14px',
-                  borderRadius: 'var(--radius)',
-                  background: isStreaming || !input.trim() ? 'var(--border)' : 'var(--accent)',
-                  color: isStreaming || !input.trim() ? 'var(--muted)' : '#fff',
+                  width: 40,
+                  height: 40,
+                  flexShrink: 0,
+                  display: 'grid',
+                  placeItems: 'center',
+                  borderRadius: 'var(--r-md)',
+                  background: isStreaming || !input.trim() ? 'var(--surface-2)' : 'var(--accent)',
+                  color: isStreaming || !input.trim() ? 'var(--ink-4)' : '#fff',
                   border: 'none',
-                  fontSize: 13,
-                  fontWeight: 500,
+                  cursor: isStreaming || !input.trim() ? 'default' : 'pointer',
                   transition: 'background 0.15s, color 0.15s',
+                  boxShadow: isStreaming || !input.trim() ? 'none' : '0 2px 8px rgba(79,70,229,.35)',
                 }}
               >
                 {isStreaming
-                  ? <><Ic.RefreshCw size={13} style={{ animation: 'spin 1s linear infinite' }} /> Generating</>
-                  : <><Ic.Send size={13} /> Send</>
+                  ? <Ic.RefreshCw size={17} style={{ animation: 'spin 1s linear infinite' }} />
+                  : <Ic.send size={17} strokeWidth={2} />
                 }
               </button>
             </div>
@@ -654,8 +815,8 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
           {/* Retention footnote */}
           <p style={{
             marginTop: 8,
-            fontSize: 10,
-            color: 'var(--muted)',
+            fontSize: 10.5,
+            color: 'var(--ink-4)',
             textAlign: 'center',
             lineHeight: 1.5,
           }}>

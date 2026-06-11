@@ -14,21 +14,22 @@ from app.llm.router import LOCAL_MODEL_CODE, LLMRouter
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_sse_lines(*contents: str, include_usage: bool = True) -> list[str]:
-    """Build fake SSE lines like llama.cpp server emits."""
+def _make_ndjson_lines(*contents: str, include_usage: bool = True) -> list[str]:
+    """Build fake NDJSON lines as Ollama's native /api/chat emits."""
     lines: list[str] = []
     for i, text in enumerate(contents):
-        finish = "stop" if i == len(contents) - 1 else None
+        is_last = i == len(contents) - 1
         chunk: dict = {
-            "id": f"chunk-{i}",
-            "object": "chat.completion.chunk",
             "model": "qwen2.5-14b-local",
-            "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}],
+            "message": {"role": "assistant", "content": text},
+            "done": is_last,
         }
-        if finish and include_usage:
-            chunk["usage"] = {"prompt_tokens": 10, "completion_tokens": len(contents)}
-        lines.append(f"data: {json.dumps(chunk)}")
-    lines.append("data: [DONE]")
+        if is_last:
+            chunk["done_reason"] = "stop"
+            if include_usage:
+                chunk["prompt_eval_count"] = 10
+                chunk["eval_count"] = len(contents)
+        lines.append(json.dumps(chunk))
     return lines
 
 
@@ -43,7 +44,7 @@ async def _async_iter(items: list[str]):
 
 @pytest.mark.asyncio
 async def test_stream_chat_yields_chunks():
-    lines = _make_sse_lines("Hello", " world", "!")
+    lines = _make_ndjson_lines("Hello", " world", "!")
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.aiter_lines = lambda: _async_iter(lines)
@@ -72,7 +73,7 @@ async def test_stream_chat_yields_chunks():
 
 @pytest.mark.asyncio
 async def test_stream_chat_last_chunk_has_usage():
-    lines = _make_sse_lines("Answer", include_usage=True)
+    lines = _make_ndjson_lines("Answer", include_usage=True)
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.aiter_lines = lambda: _async_iter(lines)
@@ -127,7 +128,7 @@ async def test_stream_chat_connect_error_raises_provider_error():
         )
         mock_cls.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        with pytest.raises(LLMProviderError, match="unreachable"):
+        with pytest.raises(LLMProviderError, match="reachable"):
             async for _ in client.stream_chat([ChatMessage(role="user", content="Hi")]):
                 pass
 
@@ -149,7 +150,7 @@ async def test_stream_chat_timeout_raises_provider_error():
 
 @pytest.mark.asyncio
 async def test_stream_chat_skips_malformed_sse():
-    lines = ["data: not-json", "data: [DONE]"]
+    lines = ["not-json", "{also-bad"]
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.aiter_lines = lambda: _async_iter(lines)

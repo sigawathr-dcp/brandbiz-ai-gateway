@@ -1,54 +1,65 @@
 import type { TierKey } from '@/lib/domain'
 import { TIERS } from '@/lib/domain'
+import Icon from './Icon'
 
 interface TierBadgeProps {
   tier: TierKey
+  /** 'badge' = pill with label, 'subtle' = icon + T-number only, 'sm' = small pill */
+  mode?: 'badge' | 'subtle' | 'sm'
+  size?: 'md' | 'sm'
+  /** @deprecated use mode='sm' */
   variant?: 'badge' | 'subtle' | 'sm'
   className?: string
   style?: React.CSSProperties
 }
 
-const COLORS: Record<TierKey, { fg: string; bg: string; border: string }> = {
-  T1: { fg: 'var(--t1)', bg: 'var(--t1-bg)', border: 'var(--t1-border)' },
-  T2: { fg: 'var(--t2)', bg: 'var(--t2-bg)', border: 'var(--t2-border)' },
-  T3: { fg: 'var(--t3)', bg: 'var(--t3-bg)', border: 'var(--t3-border)' },
-  T4: { fg: 'var(--t4)', bg: 'var(--t4-bg)', border: 'var(--t4-border)' },
-}
+export default function TierBadge({
+  tier,
+  mode,
+  size,
+  variant,
+  className,
+  style,
+}: TierBadgeProps) {
+  const t = TIERS[tier]
+  // Resolve mode: explicit mode > variant > size shorthand
+  const resolvedMode = mode ?? (variant === 'sm' ? 'sm' : variant) ?? (size === 'sm' ? 'sm' : 'badge')
+  const sm = resolvedMode === 'sm'
 
-export default function TierBadge({ tier, variant = 'badge', className, style }: TierBadgeProps) {
-  const { fg, bg, border } = COLORS[tier]
-  const info = TIERS[tier]
-  const sm = variant === 'sm'
-  const subtle = variant === 'subtle' || sm
+  if (resolvedMode === 'subtle') {
+    return (
+      <span
+        className={className}
+        title={t.description}
+        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: t.color, ...style }}
+      >
+        <Icon name={t.level >= 3 ? 'lock' : 'shield'} size={14} stroke={2} />
+        <span style={{ fontSize: 12, fontWeight: 600 }}>T{t.level}</span>
+      </span>
+    )
+  }
 
   return (
     <span
       className={className}
-      title={info.description}
+      title={t.description}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
-        gap: 4,
-        fontSize: sm ? 10 : 11,
+        gap: 6,
+        padding: sm ? '2px 8px' : '3px 10px',
+        borderRadius: 99,
+        background: t.bg,
+        color: t.color,
+        fontSize: sm ? 11 : 12,
         fontWeight: 600,
-        lineHeight: 1,
-        letterSpacing: '0.04em',
-        padding: sm ? '2px 5px' : '3px 8px',
-        borderRadius: 'var(--radius-sm)',
-        color: subtle ? fg : '#fff',
-        background: subtle ? bg : fg,
-        border: `1px solid ${border}`,
+        lineHeight: 1.4,
         whiteSpace: 'nowrap',
-        fontFamily: 'var(--font-mono)',
         ...style,
       }}
     >
-      {tier}
-      {!sm && (
-        <span style={{ fontFamily: 'var(--font-sans)', fontWeight: 400, letterSpacing: 0, opacity: 0.85 }}>
-          {info.label}
-        </span>
-      )}
+      <Icon name={t.level >= 3 ? 'lock' : 'shield'} size={sm ? 12 : 13} stroke={2.2} />
+      T{t.level} · {t.label}
     </span>
   )
 }

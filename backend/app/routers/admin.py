@@ -29,7 +29,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, field_validator
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -41,6 +42,7 @@ from app.models.department import Department, UserDepartment
 from app.models.message import Message
 from app.models.model_catalog import ModelCatalog
 from app.models.permission import DepartmentModelPermission, RoleModelPermission
+from app.models.quota import Quota, QuotaDefault
 from app.models.reveal import RevealRequest
 from app.models.user import User
 from app.services import audit as audit_svc
@@ -50,6 +52,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 VALID_ROLES = {"L1", "L2", "L3", "L4", "L5", "L6", "ADMIN"}
+ROLE_ORDER = ["L1", "L2", "L3", "L4", "L5", "L6", "ADMIN"]
+
+# BIGINT max — the "unlimited" sentinel seeded for L6/ADMIN in 0001_baseline.py
+UNLIMITED_SENTINEL = 9_223_372_036_854_775_807
 
 
 
@@ -552,6 +558,11 @@ def _month_start() -> datetime:
     return datetime(d.year, d.month, 1, tzinfo=timezone.utc)
 
 
+def _month_start_date() -> date:
+    """First day of the current calendar month (for Quota.period_start which is a Date)."""
+    return date.today().replace(day=1)
+
+
 async def _compute_metrics_sql(session: AsyncSession) -> DashboardMetrics:
     """Run all five metric queries directly against the DB."""
     ms = _month_start()
@@ -801,6 +812,145 @@ async def export_audit_csv(
         _csv_lines(),
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=audit_export.csv"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Quota defaults (Token quotas & cost caps — admin tab)
+# ---------------------------------------------------------------------------
+
+class QuotaDefaultItem(BaseModel):
+    role: str
+    monthly_token_limit: int
+    is_unlimited: bool
+    tokens_used_month: int
+    user_count: int
+
+
+class PutQuotaDefaultRequest(BaseModel):
+    role: str
+    monthly_token_limit: int
+    is_unlimited: bool = False
+
+    @field_validator("role")
+    @classmethod
+    def _valid_role(cls, v: str) -> str:
+        if v not in VALID_ROLES:
+            raise ValueError(f"role must be one of {VALID_ROLES}")
+        return v
+
+    @field_validator("monthly_token_limit")
+    @classmethod
+    def _non_negative(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError("monthly_token_limit must be >= 0")
+        return v
+
+
+@router.get("/quota-defaults", response_model=list[QuotaDefaultItem])
+async def get_quota_defaults(
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> list[QuotaDefaultItem]:
+    """Return monthly token budget for every role with live usage + user counts."""
+    # Read all quota_defaults rows
+    defaults_rows = list((await session.execute(
+        select(QuotaDefault)
+    )).scalars().all())
+    defaults_map: dict[str, int] = {r.role: r.monthly_token_limit for r in defaults_rows}
+
+    # tokens_used_month: aggregate quota consumption per role for current month
+    period = _month_start_date()
+    usage_rows = (await session.execute(
+        select(User.role, func.coalesce(func.sum(Quota.tokens_used), 0).label("used"))
+        .join(Quota, Quota.user_id == User.id)
+        .where(Quota.period_start == period)
+        .group_by(User.role)
+    )).all()
+    usage_map: dict[str, int] = {r.role: int(r.used) for r in usage_rows}
+
+    # user_count: active users per role
+    count_rows = (await session.execute(
+        select(User.role, func.count(User.id).label("cnt"))
+        .where(User.is_active.is_(True))
+        .group_by(User.role)
+    )).all()
+    count_map: dict[str, int] = {r.role: r.cnt for r in count_rows}
+
+    return [
+        QuotaDefaultItem(
+            role=role,
+            monthly_token_limit=defaults_map.get(role, UNLIMITED_SENTINEL),
+            is_unlimited=defaults_map.get(role, UNLIMITED_SENTINEL) >= UNLIMITED_SENTINEL,
+            tokens_used_month=usage_map.get(role, 0),
+            user_count=count_map.get(role, 0),
+        )
+        for role in ROLE_ORDER
+    ]
+
+
+@router.put("/quota-defaults", response_model=QuotaDefaultItem)
+async def put_quota_default(
+    body: PutQuotaDefaultRequest,
+    admin: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> QuotaDefaultItem:
+    """Update the monthly token budget for one role. Cascades to current month. Audited."""
+    new_limit = UNLIMITED_SENTINEL if body.is_unlimited else body.monthly_token_limit
+    period = _month_start_date()
+
+    # Upsert quota_defaults (role is the PK)
+    await session.execute(
+        pg_insert(QuotaDefault)
+        .values(role=body.role, monthly_token_limit=new_limit)
+        .on_conflict_do_update(
+            index_elements=["role"],
+            set_={"monthly_token_limit": new_limit},
+        )
+    )
+
+    # Cascade to existing current-month quota rows for all users of this role
+    user_ids_sub = select(User.id).where(User.role == body.role)
+    cascade_result = await session.execute(
+        update(Quota)
+        .where(Quota.period_start == period, Quota.user_id.in_(user_ids_sub))
+        .values(tokens_limit=new_limit)
+        .returning(Quota.id)
+    )
+    cascaded_rows = len(cascade_result.all())
+
+    await session.commit()
+    await audit_svc.log(
+        action="admin_quota_changed",
+        user_id=admin.id,
+        actor_id=admin.id,
+        resource_type="quota_default",
+        details={
+            "role": body.role,
+            "monthly_token_limit": new_limit,
+            "is_unlimited": new_limit >= UNLIMITED_SENTINEL,
+            "cascaded_rows": cascaded_rows,
+        },
+    )
+    await _bump_perm_version()
+
+    # Return a freshly computed QuotaDefaultItem for this role
+    tokens_used = (await session.execute(
+        select(func.coalesce(func.sum(Quota.tokens_used), 0))
+        .join(User, Quota.user_id == User.id)
+        .where(User.role == body.role, Quota.period_start == period)
+    )).scalar_one()
+    user_count = (await session.execute(
+        select(func.count(User.id))
+        .where(User.role == body.role, User.is_active.is_(True))
+    )).scalar_one()
+
+    return QuotaDefaultItem(
+        role=body.role,
+        monthly_token_limit=new_limit,
+        is_unlimited=new_limit >= UNLIMITED_SENTINEL,
+        tokens_used_month=int(tokens_used or 0),
+        user_count=int(user_count or 0),
     )
 
 

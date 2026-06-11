@@ -46,6 +46,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-}
       PERPLEXITY_API_KEY: ${PERPLEXITY_API_KEY:-}
+      N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-}
     healthcheck:
       # Use HTTP/1.0: http.client's default HTTP/1.1 keep-alive mode causes a
       # ~3-second recv() stall on Docker's loopback before the status line

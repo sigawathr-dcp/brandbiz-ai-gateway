@@ -26,14 +26,19 @@ from sqlalchemy import select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import crypto
+from app.config import settings
 from app.llm.router import LOCAL_MODEL_CODE
 from app.models.classification import DataTier
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
+from app.services import alert
 from app.services import audit as audit_svc
 from app.services.classifier import detect_tier
 from app.services.policy_engine import DenyReason, PolicyEngine
+from app.tools.image_gen import IMAGE_MODEL_CODE, authorize_image, image_authorized, is_image_request
+from app.tools.intent import classify_intent
+from app.tools import rag_search
 
 
 @dataclass
@@ -43,6 +48,17 @@ class PreparedChat:
     model_code: str
     downgrade_to_local: bool = False
     reasons: list[str] = field(default_factory=list)
+    # Set when the request is an authorized image-generation request.
+    # Presence (non-None) tells the orchestrator to route to generate_image_node.
+    image_model_code: str | None = None
+    # Set when the user's message contains a server-down / contact-admin keyword
+    # AND N8N_WEBHOOK_URL is configured. Tells the orchestrator to route
+    # through call_n8n_node (which fires the alert and emits the ack) before call_llm.
+    n8n_route: bool = False
+    # RAG: context block injected as a system message in call_llm.
+    rag_context: str = ""
+    # Citation metadata emitted as SSE "sources" event.
+    citations: list[dict] = field(default_factory=list)
 
 
 async def load_history_messages(
@@ -112,9 +128,25 @@ async def prepare_chat(
             .values(title=title)
         )
 
-    # §7.6: classify full payload (all history + new message)
+    # ---- RAG retrieval (R3: before classify so retrieved text raises tier if needed) ----
+    rag_chunks = await rag_search.retrieve(session, user, user_content)
+    rag_ctx = rag_search.build_context_block(rag_chunks)
+    rag_cites = rag_search.citations(rag_chunks)
+
+    if rag_chunks:
+        await audit_svc.log(
+            action="rag_query",
+            user_id=user.id,
+            details={"chunks_returned": len(rag_chunks), "top_score": rag_chunks[0].score},
+        )
+
+    # §7.6: classify full payload (all history + new message + retrieved context).
+    # Including rag_ctx ensures that if a retrieved chunk contains confidential data
+    # the entire request is treated at the higher tier (R3).
     payload_parts = [f'{m["role"]}: {m["content"]}' for m in history]
     payload_parts.append(f"user: {user_content}")
+    if rag_ctx:
+        payload_parts.append(f"retrieved_context: {rag_ctx}")
     tier: DataTier = detect_tier("\n".join(payload_parts))
 
     # Log PII detection whenever tier-3+ data is present (regardless of routing outcome)
@@ -125,8 +157,13 @@ async def prepare_chat(
             details={"tier": tier.value},
         )
 
-    # "auto" always starts local (user-confirmed decision)
-    requested = LOCAL_MODEL_CODE if requested_model == "auto" else requested_model
+    # "auto" routes by intent: local LLM classifies the message first; falls back
+    # to regex if the model is unavailable. PolicyEngine still gates the chosen
+    # model (tier/quota/permission) and will silently downgrade to local if denied.
+    if requested_model == "auto":
+        requested = await classify_intent(user_content) or LOCAL_MODEL_CODE
+    else:
+        requested = requested_model
 
     estimated_input_tokens = len("\n".join(payload_parts)) // 4  # heuristic; unused while quota stubbed
 
@@ -174,6 +211,58 @@ async def prepare_chat(
             },
         )
 
+    # ---- Image authorization (§7.2: PolicyEngine must gate every external call) ----
+    # Only reached when the text-model decision was allowed (not a hard deny above).
+    # authorize_image() calls PolicyEngine.decide() for gemini-3.1-flash-image using the SAME
+    # data tier so Tier-3/4 content is blocked even for otherwise-permitted users.
+    image_model_code: str | None = None
+    if is_image_request(user_content):
+        img_decision = await authorize_image(session, user, tier)
+        if not image_authorized(img_decision):
+            img_reasons = [_r(r) for r in img_decision.reasons]
+            if DenyReason.ROLE_NOT_ALLOWED.value in img_reasons:
+                denial_msg = (
+                    "You are not authorized to generate images. "
+                    "This feature is available to L5-level users and above, "
+                    "or members of the Marketing department."
+                )
+            elif DenyReason.TIER_BLOCKS_EXTERNAL.value in img_reasons or DenyReason.TIER_4_REQUIRES_L5.value in img_reasons:
+                denial_msg = (
+                    "Image generation is not available because the conversation "
+                    "contains confidential or restricted data."
+                )
+            else:
+                denial_msg = "You are not authorized to generate images."
+            await audit_svc.log(
+                action="model_blocked",
+                user_id=user.id,
+                details={
+                    "model_requested": IMAGE_MODEL_CODE,
+                    "reasons": img_reasons,
+                    "tier": tier.value,
+                },
+            )
+            await session.commit()
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "image_generation_unauthorized",
+                    "reasons": img_reasons,
+                    "message": denial_msg,
+                },
+            )
+        image_model_code = IMAGE_MODEL_CODE
+
+    # ---- n8n alert routing ----
+    # Route server-down / contact-admin prompts through the n8n node before
+    # the LLM if the feature is enabled. Image requests take precedence (if
+    # image_model_code is set, image_gen_node handles the full turn already).
+    n8n_route: bool = (
+        bool(settings.n8n_webhook_url)
+        and image_model_code is None
+        and alert.matches_alert(user_content)
+    )
+
     # Commit before handing off to the streaming orchestrator. The Conversation
     # row was only flush()ed above; call_llm inserts Messages that FK-reference
     # it, so the row must be durable before the StreamingResponse starts.
@@ -185,4 +274,8 @@ async def prepare_chat(
         model_code=decision.model_code,
         downgrade_to_local=decision.downgrade_to_local,
         reasons=[_r(r) for r in decision.reasons],
+        image_model_code=image_model_code,
+        n8n_route=n8n_route,
+        rag_context=rag_ctx,
+        citations=rag_cites,
     )

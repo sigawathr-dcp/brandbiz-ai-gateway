@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 import uuid
 from decimal import Decimal
@@ -16,9 +17,12 @@ from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.model_catalog import ModelCatalog
 from app.models.user import User
+from app.services import alert as alert_svc
 from app.services import audit as audit_svc
 from app.services import quota as quota_svc
 from app.tools import image_gen as image_gen_tool
+
+_logger = logging.getLogger(__name__)
 
 
 class ChatState(TypedDict, total=False):
@@ -37,10 +41,17 @@ class ChatState(TypedDict, total=False):
     # Set by run_chat_stream when chat_policy authorised an image request.
     # Presence (non-None) tells _route_after_start to go to generate_image_node.
     image_model_code: str | None
+    # Set by run_chat_stream when chat_policy detected a server-down/contact-admin
+    # intent AND N8N_WEBHOOK_URL is configured.  Routes emit_start → call_n8n
+    # → call_llm instead of the default emit_start → call_llm path.
+    n8n_route: bool
     # RAG context block (plaintext; injected as system message in call_llm)
     rag_context: str
     # Citation metadata for the SSE "sources" event
     citations: list[dict]
+    # Set by call_n8n_node — the acknowledgment prepended to the persisted
+    # assistant message so history matches exactly what the user saw.
+    alert_ack: str
     # Set by call_llm
     full_response: str
     tokens_input: int | None
@@ -158,8 +169,13 @@ async def call_llm(state: ChatState) -> dict:
         tokens_input=tokens_input,
     ))
 
-    # Persist assistant message — encrypted
-    ct2, nonce2, tag2, kv2 = crypto.encrypt(full_response or "")
+    # Persist assistant message — encrypted.
+    # When call_n8n_node ran first it already emitted the ack as an SSE content
+    # delta. Prepend the ack here so the stored history row matches exactly what
+    # the user saw (ack text + LLM answer), keeping conversation history coherent.
+    alert_ack: str = state.get("alert_ack", "")
+    persisted_assistant = (alert_ack + full_response) if alert_ack else (full_response or "")
+    ct2, nonce2, tag2, kv2 = crypto.encrypt(persisted_assistant)
     session.add(Message(
         conversation_id=resolved_conv_id,
         role="assistant",
@@ -286,15 +302,75 @@ async def generate_image_node(state: ChatState) -> dict:
     return {}
 
 
-def _route_after_start(state: ChatState) -> str:
-    """Route to image generation only when chat_policy pre-authorised the request.
+# Acknowledgment shown to the user when the n8n admin-alert routing fires.
+# Emitted as the first SSE content delta so it appears before the LLM starts streaming.
+_ALERT_ACK = (
+    "✅ I've notified the admin team about the server issue. "
+    "They'll get a LINE alert shortly.\n\n"
+)
 
-    Authorization (PolicyEngine.decide for gpt-image-1) and image-intent detection
-    both happen in prepare_chat before the StreamingResponse starts. If
-    image_model_code is set, authorization already passed — route directly.
+
+async def call_n8n_node(state: ChatState) -> dict:
+    """Orchestrator node that fires the n8n admin-alert webhook before the LLM answers.
+
+    Only reachable when chat_policy.prepare_chat detected a server-down / contact-admin
+    intent AND N8N_WEBHOOK_URL is configured.
+
+    Steps:
+    1. Emit the fixed acknowledgment as an SSE content delta so the user sees it
+       immediately, before the LLM starts streaming.
+    2. Await alert_svc.maybe_alert() to POST the n8n webhook (throttled, never-raises).
+    3. Write an n8n_triggered audit row.
+    4. Return {"alert_ack": _ALERT_ACK} so call_llm can prepend it to the persisted
+       assistant message — history must match what the user saw (ack + LLM answer).
+    5. Do NOT emit "done" or the None sentinel — call_llm owns those terminal events.
+    """
+    queue: asyncio.Queue = state["chunk_queue"]
+    user_content: str = state["user_content"]
+    user_id: uuid.UUID = state["user_id"]
+    user: User | None = state.get("user")
+    resolved_conv_id: uuid.UUID = state["resolved_conversation_id"]
+
+    # Emit ack immediately — the user sees this before the LLM starts streaming.
+    await queue.put(json.dumps({"type": "content", "delta": _ALERT_ACK}))
+
+    # Fire the n8n webhook. Errors are swallowed so an n8n outage never blocks
+    # the subsequent LLM call.
+    try:
+        await alert_svc.maybe_alert(
+            user_content,
+            source="chat_routed",
+            user_email=user.google_email if user else "unknown",
+            conversation_id=resolved_conv_id,
+        )
+        await audit_svc.log(
+            action="n8n_triggered",
+            user_id=user_id,
+            details={
+                "source": "call_n8n_node",
+                "conversation_id": str(resolved_conv_id),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        _logger.warning("call_n8n_node: n8n webhook call failed: %s", exc)
+
+    return {"alert_ack": _ALERT_ACK}
+
+
+def _route_after_start(state: ChatState) -> str:
+    """Route based on what chat_policy pre-authorised / detected.
+
+    - image_model_code set → generate_image (terminal; call_llm is skipped).
+    - n8n_route set → call_n8n (non-terminal; falls through to call_llm).
+    - default → call_llm directly.
+
+    Both flags are set in prepare_chat before the StreamingResponse starts, so
+    their authorization / detection is already done — route unconditionally.
     """
     if state.get("image_model_code"):
         return "generate_image"
+    if state.get("n8n_route"):
+        return "call_n8n"
     return "call_llm"
 
 
@@ -303,14 +379,21 @@ def _build_graph() -> Any:
     builder.add_node("emit_start", emit_start)
     builder.add_node("call_llm", call_llm)
     builder.add_node("generate_image", generate_image_node)
+    builder.add_node("call_n8n", call_n8n_node)
     builder.add_edge(START, "emit_start")
     builder.add_conditional_edges(
         "emit_start",
         _route_after_start,
-        {"call_llm": "call_llm", "generate_image": "generate_image"},
+        {
+            "call_llm": "call_llm",
+            "generate_image": "generate_image",
+            "call_n8n": "call_n8n",
+        },
     )
     builder.add_edge("call_llm", END)
     builder.add_edge("generate_image", END)
+    # call_n8n is non-terminal: fires the alert then hands off to call_llm.
+    builder.add_edge("call_n8n", "call_llm")
     return builder.compile()
 
 
@@ -338,6 +421,7 @@ async def run_chat_collect(
     downgrade_to_local: bool = False,
     reasons: list[str] | None = None,
     image_model_code: str | None = None,
+    n8n_route: bool = False,
     rag_context: str = "",
     citations: list[dict] | None = None,
 ) -> dict:
@@ -370,6 +454,7 @@ async def run_chat_collect(
         "downgrade_to_local": downgrade_to_local,
         "reasons": reasons or [],
         "image_model_code": image_model_code,
+        "n8n_route": n8n_route,
         "rag_context": rag_context,
         "citations": citations or [],
     }
@@ -383,6 +468,8 @@ async def run_chat_collect(
     full_response = ""
     tokens_input: int | None = None
     tokens_output: int | None = None
+    image_url: str | None = None
+    error_message: str | None = None
 
     while True:
         try:
@@ -392,12 +479,31 @@ async def run_chat_collect(
         if item is None:  # sentinel — end of stream
             break
         data: dict = json.loads(item)
-        if data.get("type") == "content":
+        kind = data.get("type")
+        if kind == "content":
             full_response += data.get("delta", "")
-        elif data.get("type") == "done":
+        elif kind == "done":
             tokens_input = data.get("tokens_input")
             tokens_output = data.get("tokens_output")
-        # "start" / "notice" / "image" / "error" events are intentionally ignored
+        elif kind == "image":
+            # generate_image_node emits the data URL here. The streaming path
+            # renders it client-side; non-streaming callers (n8n) get it as the
+            # markdown image the assistant message is stored as (§ orchestrator).
+            image_url = data.get("url")
+        elif kind == "error":
+            # An error event means a node failed (e.g. image gen with no API key).
+            # The streaming path surfaces this as an SSE error; non-streaming
+            # callers must not silently receive an empty output — capture it so
+            # the endpoint can raise instead of returning output="".
+            error_message = data.get("message")
+        # "start" / "notice" events carry no payload for non-streaming callers
+
+    if error_message is not None and not full_response and image_url is None:
+        # Surface the underlying failure to the caller instead of an empty reply.
+        raise RuntimeError(error_message)
+
+    if image_url is not None and not full_response:
+        full_response = f"![Generated image]({image_url})"
 
     return {
         "output": full_response,
@@ -419,6 +525,7 @@ async def run_chat_stream(
     downgrade_to_local: bool = False,
     reasons: list[str] | None = None,
     image_model_code: str | None = None,
+    n8n_route: bool = False,
     rag_context: str = "",
     citations: list[dict] | None = None,
 ) -> AsyncIterator[str]:
@@ -441,6 +548,7 @@ async def run_chat_stream(
         "downgrade_to_local": downgrade_to_local,
         "reasons": reasons or [],
         "image_model_code": image_model_code,
+        "n8n_route": n8n_route,
         "rag_context": rag_context,
         "citations": citations or [],
     }

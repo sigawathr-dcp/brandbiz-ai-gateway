@@ -16,6 +16,7 @@ _audit_action_pg = PgEnum(
     "admin_user_created", "admin_role_changed", "admin_quota_changed",
     "admin_permission_changed", "file_uploaded", "rag_query",
     "consent_acknowledged",
+    "image_requested", "image_generated",
     name="audit_action",
     create_type=False,
 )

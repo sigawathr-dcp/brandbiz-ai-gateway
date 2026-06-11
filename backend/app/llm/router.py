@@ -13,6 +13,7 @@ class LLMRouter:
         connect_timeout: float = 10.0,
         read_timeout: float = 120.0,
         connect_retries: int = 3,
+        keep_alive: str = "0",
     ) -> None:
         from app.llm.llamacpp import LlamaCppClient
 
@@ -23,6 +24,7 @@ class LLMRouter:
                 connect_timeout=connect_timeout,
                 read_timeout=read_timeout,
                 connect_retries=connect_retries,
+                keep_alive=keep_alive,
             ),
         }
 
@@ -47,6 +49,7 @@ def get_router() -> LLMRouter:
         connect_timeout=cfg.llm_connect_timeout,
         read_timeout=cfg.llm_read_timeout,
         connect_retries=cfg.llm_connect_retries,
+        keep_alive=cfg.llm_keep_alive,
     )
 
     if cfg.anthropic_api_key:

@@ -17,15 +17,26 @@ from app.llm.llamacpp import LlamaCppClient
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_sse_line(content: str | None = None, finish_reason: str | None = None, usage: dict | None = None) -> str:
-    chunk = {
-        "id": "chatcmpl-1",
-        "object": "chat.completion.chunk",
+def _make_ndjson_line(
+    content: str | None = None,
+    done: bool = False,
+    done_reason: str | None = None,
+    prompt_eval_count: int | None = None,
+    eval_count: int | None = None,
+) -> str:
+    """Build one NDJSON line as Ollama's native /api/chat emits."""
+    chunk: dict = {
         "model": "gemma4:26b",
-        "choices": [{"delta": {"content": content or ""}, "finish_reason": finish_reason}],
-        "usage": usage,
+        "message": {"role": "assistant", "content": content or ""},
+        "done": done,
     }
-    return f"data: {json.dumps(chunk)}"
+    if done and done_reason:
+        chunk["done_reason"] = done_reason
+    if done and prompt_eval_count is not None:
+        chunk["prompt_eval_count"] = prompt_eval_count
+    if done and eval_count is not None:
+        chunk["eval_count"] = eval_count
+    return json.dumps(chunk)
 
 
 def _stream_cm(lines: list[str]) -> MagicMock:
@@ -96,10 +107,9 @@ async def _collect(client: LlamaCppClient, msg: str = "hi") -> list:
 async def test_stream_yields_chunks_on_success():
     """Successful stream returns ChatChunk objects with content."""
     lines = [
-        _make_sse_line("Hello"),
-        _make_sse_line(" world"),
-        _make_sse_line(finish_reason="stop", usage={"prompt_tokens": 3, "completion_tokens": 2}),
-        "data: [DONE]",
+        _make_ndjson_line("Hello"),
+        _make_ndjson_line(" world"),
+        _make_ndjson_line(done=True, done_reason="stop", prompt_eval_count=3, eval_count=2),
     ]
 
     mock_httpx_client = MagicMock()
@@ -139,7 +149,7 @@ async def test_connect_error_exhausts_retries_and_raises_friendly_message():
             with pytest.raises(LLMProviderError) as exc_info:
                 await _collect(client)
 
-    assert "not reachable" in str(exc_info.value).lower()
+    assert "reachable" in str(exc_info.value).lower()
     assert "http://fake-ollama:11435" in str(exc_info.value)
 
 
@@ -175,8 +185,7 @@ async def test_connect_error_retries_correct_number_of_times():
 async def test_retry_recovers_after_one_connect_failure():
     """First attempt fails with ConnectError; second succeeds — chunks are returned."""
     lines = [
-        _make_sse_line("ok"),
-        "data: [DONE]",
+        _make_ndjson_line("ok", done=True, done_reason="stop"),
     ]
     success_cm = _stream_cm(lines)
     fail_cm = _connect_error_cm(httpx.ConnectError("transient"))
@@ -226,7 +235,7 @@ async def test_404_model_not_found_raises_friendly_message():
 
 @pytest.mark.asyncio
 async def test_non_200_non_404_raises_status_message():
-    """Generic non-200 response keeps the `llamacpp returned {status}:` prefix."""
+    """Generic non-200 response includes the HTTP status code."""
     body = b'{"error":"internal server error"}'
 
     mock_httpx_client = MagicMock()
@@ -248,7 +257,7 @@ async def test_read_timeout_raises_friendly_message():
     mock_response.status_code = 200
 
     async def _slow_aiter():
-        yield _make_sse_line("partial")
+        yield _make_ndjson_line("partial")
         raise httpx.ReadTimeout("read timed out")
 
     mock_response.aiter_lines = MagicMock(return_value=_slow_aiter())
@@ -269,6 +278,22 @@ async def test_read_timeout_raises_friendly_message():
     assert "timed out" in str(exc_info.value).lower()
     # ReadTimeout is NOT retried — stream() should only have been called once
     assert mock_httpx_client.stream.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_stream_skips_malformed_json_lines():
+    """Lines that are not valid JSON are silently skipped."""
+    lines = ["not-json-at-all", "{also-bad"]
+
+    mock_httpx_client = MagicMock()
+    mock_httpx_client.stream = MagicMock(return_value=_stream_cm(lines))
+    mock_httpx_client.__aenter__ = AsyncMock(return_value=mock_httpx_client)
+    mock_httpx_client.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("httpx.AsyncClient", return_value=mock_httpx_client):
+        chunks = await _collect(_make_client())
+
+    assert chunks == []
 
 
 # ---------------------------------------------------------------------------
