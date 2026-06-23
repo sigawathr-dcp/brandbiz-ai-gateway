@@ -41,9 +41,45 @@ if _is_missing("google"):
     _google_genai_mod = ModuleType("google.genai")
     _google_genai_errors_mod = ModuleType("google.genai.errors")
     _google_genai_types_mod = ModuleType("google.genai.types")
-    _google_mod.genai = _google_genai_mod                       # type: ignore[attr-defined]
-    _google_genai_mod.errors = _google_genai_errors_mod         # type: ignore[attr-defined]
-    _google_genai_mod.types = _google_genai_types_mod           # type: ignore[attr-defined]
+
+    # Minimal APIError stub — matches the real SDK's constructor and __str__ shape
+    # so `except genai_errors.APIError` and match="google 400" assertions work.
+    class _APIError(Exception):
+        def __init__(self, code=None, response_json=None):
+            self.code = code
+            msg = ""
+            if isinstance(response_json, dict):
+                msg = response_json.get("message", "")
+            elif isinstance(response_json, str):
+                msg = response_json
+            super().__init__(f"google {code}: {msg}" if code else msg)
+
+    # Minimal types stubs — accept any args/kwargs, store as attrs.
+    class _GenericConfig:
+        def __init__(self, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class _Part:
+        @staticmethod
+        def from_bytes(data=None, mime_type=None):
+            return _Part()
+
+    # Minimal Client stub — exists so patch("app.llm.google.genai.Client") resolves.
+    class _Client:
+        def __init__(self, **kwargs):
+            pass
+
+    _google_genai_errors_mod.APIError = _APIError                                       # type: ignore[attr-defined]
+    _google_genai_types_mod.GenerateContentConfig = _GenericConfig                      # type: ignore[attr-defined]
+    _google_genai_types_mod.GenerateImagesConfig = _GenericConfig                       # type: ignore[attr-defined]
+    _google_genai_types_mod.GenerateVideosConfig = _GenericConfig                       # type: ignore[attr-defined]
+    _google_genai_types_mod.Part = _Part                                                # type: ignore[attr-defined]
+    _google_genai_mod.Client = _Client                                                  # type: ignore[attr-defined]
+    _google_genai_mod._IS_STUB = True                                                   # type: ignore[attr-defined]
+    _google_mod.genai = _google_genai_mod                                  # type: ignore[attr-defined]
+    _google_genai_mod.errors = _google_genai_errors_mod                    # type: ignore[attr-defined]
+    _google_genai_mod.types = _google_genai_types_mod                      # type: ignore[attr-defined]
     sys.modules.update({
         "google": _google_mod,
         "google.genai": _google_genai_mod,

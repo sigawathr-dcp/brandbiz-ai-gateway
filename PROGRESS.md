@@ -597,6 +597,25 @@
 
 **Next steps:**
 - [ ] Task 2.5a — Claude adapter (`app/llm/anthropic.py`) — partially stubbed; needs streaming + token count (marked done in prior audit but verify against live key)
+## 2026-06-22 — main @ 636e38e
+
+**Summary:** Wired up the reference-image upload in the AI Studio Image tab end-to-end. The "Image" upload control under Advanced Setting was a completely dead `<div>` — no file input, no state, no transport. Added a hidden `<input type="file">` with `useRef`, click/drop handlers, per-image thumbnails with remove buttons, and a live `N / 10` counter driven by lifted `references` state in `StudioPage`. References are base64 data URLs, included in the `POST /api/studio/generate` body, forwarded through the Next.js proxy unchanged, accepted by the new `references: list[str]` field in `GenerateRequest`, and threaded via `studio_svc.generate` → `_generate_image` → `generate_image_bytes` → `GoogleClient.generate_image_gemini`. The Google client builds a multi-part `contents` list (image `Part`s prepended to the prompt string) when references are present. References are never persisted — only the count is recorded in the `studio_image_generated` audit detail. All 56 unit tests pass (docker exec).
+
+**Files changed:**
+- `frontend-chat/components/studio/StudioPage.tsx` — added `fileToDataUrl` helper; rewrote `ImageAdvanced` with real file input, drag-drop, thumbnail strip, remove buttons, live counter; lifted `references` state into `StudioPage`; added `references` to generate body; reset on mode change and successful generate
+- `backend/app/llm/google.py` — extended `generate_image_gemini` to accept `references: list[tuple[bytes, str]] | None`; builds multi-part `contents` list when references present
+- `backend/app/tools/image_gen.py` — added `_decode_data_url` helper; extended `generate_image_bytes` to accept `references: list[str] | None`; decodes valid image data URLs, skips malformed entries
+- `backend/app/routers/studio.py` — added `references: list[str] = []` to `GenerateRequest`; passes `references=body.references` into `studio_svc.generate`
+- `backend/app/services/studio.py` — added `references` param to `generate()` and `_generate_image()`; passes through to `generate_image_bytes`; records reference count in audit log; does not persist references in DB
+- `backend/tests/unit/test_image_gen.py` — updated existing call-assertion for new `references=None` kwarg; added tests for `_decode_data_url` (valid PNG/JPEG, non-image, malformed) and `generate_image_bytes` with/without references
+- `backend/tests/unit/test_studio.py` — added `test_image_generate_passes_references_to_generator` verifying references forwarded to `generate_image_bytes` and not written to `gen.settings`
+
+**Next steps:**
+- [ ] Task 2.5a — Claude adapter (`app/llm/anthropic.py`) — partially stubbed; needs streaming + token count
+- [ ] Task 2.5d — Perplexity adapter (`app/llm/perplexity.py`) — still a 0-byte stub
+- [ ] Manual E2E: open Studio → Image → Advanced Setting → click References box → pick images → verify thumbnails + counter → generate → confirm Gemini receives references
+- [ ] Clean up temp pytest output files: `backend/pytest_err.txt`, `backend/pytest_out.txt` (not committed)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production
 - [ ] Task 2.5d — Perplexity adapter (`app/llm/perplexity.py`) — same
 - [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
 - [ ] Delete `backend/demo_seed.py` (scratch file — do not commit)
@@ -1083,6 +1102,243 @@
 - [ ] Run integration tests: `pytest tests/integration/test_admin.py -q` (carried forward)
 - [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (carried forward)
 - [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-19 — main @ 636e38e
+
+**Summary:** Implemented Task 3.9 — True Studio (generative-media studio). Created the full backend: `StudioGeneration` ORM model with AES-256-GCM encrypted prompt fields (§7.1), Alembic migration `0011_studio_generations` applied to the running DB, `studio.py` service (image via PolicyEngine + Gemini, video/music mocked with `# TODO: real Seedance/Lyria provider`), and `/studio` router with three endpoints gated by `require_consent`. Added True Studio to NavSidebar and built the full 3-panel client component (`StudioPage.tsx`) with mode tabs (image/video/music), model dropdown, per-mode advanced settings, token-cost banner, generate button, My Studio results panel, and Templates panel seeded from 18 templates. Three Next.js API proxy routes wire the frontend to the backend. All 11 unit tests pass (`test_studio.py`); `npm run build` for `frontend-chat` succeeded with zero TypeScript errors.
+
+**Files changed:**
+- `backend/app/models/studio.py` — **new**; `StudioGeneration` ORM: id, user_id, type, model_label, prompt_ciphertext/nonce/tag/key_version, settings JSONB, status, output_ref, token_cost, created_at
+- `backend/app/models/__init__.py` — added `StudioGeneration` export
+- `backend/alembic/versions/0011_studio_generations.py` — **new**; idempotent `CREATE TABLE IF NOT EXISTS studio_generations` + index; chains off `0010_gemini_image_model`; applied to running DB
+- `backend/app/services/studio.py` — **new**; 18 hardcoded templates; `generate()` (image: full PolicyEngine + Gemini path, video/music: mocked rows); `list_generations()`; `list_templates()`; audit logging on all actions
+- `backend/app/routers/studio.py` — **new**; `POST /studio/generate`, `GET /studio/generations`, `GET /studio/templates`; Pydantic request/response schemas; `require_consent` on all routes
+- `backend/app/main.py` — registered `studio_router`
+- `backend/tests/unit/test_studio.py` — **new**; 11 tests: template filtering, mocked video/music (no provider call), image denied (L1/L3), image success (L5), ciphertext stored ≠ plaintext, decryption round-trip, invalid type → 422
+- `frontend-chat/app/studio/layout.tsx` — **new**; server layout: `/auth/me` fetch, redirect to /login, `ConsentGate` wrapper, `NavSidebar`
+- `frontend-chat/app/studio/page.tsx` — **new**; thin server page importing `StudioPage` client component
+- `frontend-chat/components/studio/StudioPage.tsx` — **new**; full 3-panel studio UI: `ModeTabs`, `Toggle`, `SelectField`, per-mode advanced settings panels, `GenerationCard`, `TemplateCard`, `EmptyState`; state management for generate/list/templates flows
+- `frontend-chat/app/api/studio/generate/route.ts` — **new**; POST proxy forwarding cookie `access_token` to backend
+- `frontend-chat/app/api/studio/generations/route.ts` — **new**; GET proxy
+- `frontend-chat/app/api/studio/templates/route.ts` — **new**; GET proxy with `?type=` passthrough
+- `frontend-chat/components/NavSidebar.tsx` — added "True Studio" `NavItem` (href=/studio, `Ic.spark` icon) between Knowledge base and Admin console
+- `PLAN.md` — Task 3.9 added and marked ☑
+
+**Next steps:**
+- [x] Task 3.9 — True Studio: model, migration, service, router, frontend UI, API proxies, NavSidebar link, 11 unit tests
+- [ ] Manual verify True Studio UI: log in → /studio → Image tab → generate prompt → image result appears; My Studio tab shows history; Templates tab shows 18 templates, click to use fills prompt
+- [ ] Replace mocked video/music with real Seedance/Lyria providers when available (# TODO markers in `studio.py`)
+- [ ] **n8n UI (required):** Webhook node HTTP Method must be POST; LINE Messaging node text field → `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api`
+- [ ] End-to-end test: send "the server is down" → chat reply shows ack; LINE admin gets message
+- [ ] Run `alembic upgrade head` to apply migration `0010_gemini_image_model` (carried forward)
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-22 00:00 — main @ 636e38e
+
+**Summary:** Diagnosed and fixed the "Backend unreachable" error that blocked True Studio image generation for all users (including ADMIN). Root cause: `studio_generations.output_ref` was declared `VARCHAR(4000)`, but a Gemini JPEG data URL is ~820k–1M characters — the INSERT overflowed at the DB layer (asyncpg `StringDataRightTruncationError`), the unhandled 500 returned a plain-text body, and the Next.js BFF's `await res.json()` threw, collapsing into the misleading "Backend unreachable" message. Fixed by widening `output_ref` to `TEXT` in the ORM model and adding migration `0012_studio_output_ref_text` (applied to the running DB — metadata-only change, no table rewrite). Also corrected the hardcoded `data:image/png` MIME type: `generate_image_gemini` now returns `(bytes, mime_type)` and callers pass the actual MIME through `bytes_to_data_url`. The Next.js `generate/route.ts` BFF was hardened to read responses as text first and attempt JSON.parse so future backend errors surface their real message instead of "Backend unreachable." All 36 unit tests pass; a live end-to-end generate call as admin produced a `completed` row with 820,895-char `output_ref` in `studio_generations`.
+
+**Files changed:**
+- `backend/app/models/studio.py` — `output_ref` type changed `String(4000)` → `Text` (import added); comment updated
+- `backend/alembic/versions/0012_studio_output_ref_text.py` — **new**; `ALTER TABLE studio_generations ALTER COLUMN output_ref TYPE TEXT`; chains off `0011_studio_generations`; applied to running DB
+- `backend/app/llm/google.py` — `generate_image_gemini()` now returns `tuple[bytes, str]` (image bytes + actual MIME type from `part.inline_data.mime_type`)
+- `backend/app/tools/image_gen.py` — `generate_image_bytes()` return type updated to `tuple[bytes, str]`; `bytes_to_data_url()` gains `mime_type: str = "image/jpeg"` param (was hardcoded `image/png`)
+- `backend/app/services/studio.py` — unpacks `(image_bytes, mime_type)` tuple; passes `mime_type` to `bytes_to_data_url`
+- `backend/app/routers/image.py` — same tuple unpack and `mime_type` passthrough
+- `backend/tests/unit/test_studio.py` — two `generate_image_bytes` mocks updated to return `(bytes, "image/png")` tuples
+- `backend/tests/unit/test_image_gen.py` — `bytes_to_data_url` tests updated (default MIME is now `image/jpeg`; explicit `mime_type="image/png"` for PNG test); `generate_image_bytes` mock returns tuple; result assertion updated
+- `frontend-chat/app/api/studio/generate/route.ts` — BFF reads `res.text()` then `JSON.parse` with fallback; "Backend unreachable" now only triggers on network-level failure, not non-JSON 500s
+
+**Next steps:**
+- [x] Fix "Backend unreachable" in True Studio — `VARCHAR(4000)` overflow on image data URL
+- [ ] Manual verify True Studio UI: log in as admin → /studio → Image tab → generate prompt → image renders in My Studio; Templates tab works
+- [ ] Authorization for everyday users: `poommyskn@gmail.com` is L3/no-dept → gets 403 on image gen. Add to MKT department if image gen access is needed for that account
+- [ ] Replace mocked video/music with real Seedance/Lyria providers when available (# TODO markers in `studio.py`)
+- [ ] **n8n UI (required):** Webhook node HTTP Method must be POST; LINE Messaging node text field → `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api`
+- [ ] End-to-end test: send "the server is down" → chat reply shows ack; LINE admin gets message
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+## 2026-06-22 — main @ 636e38e
+
+**Summary:** Implemented real Google Veo video generation for True Studio, replacing the previous mocked stub. Video now runs through `PolicyEngine.decide()` (same L5/L6/ADMIN + MKT gating as image), inserts a `status="processing"` row immediately, and dispatches the actual Veo call in a FastAPI in-process background task that updates the row to `completed`/`failed` when Veo finishes. Frontend gains a 5-second poll loop that replaces processing cards with live results, renders completed videos as `<video controls>`, and shows a spinner + "Generating…" during the wait. Added `GET /studio/generations/{id}` backend endpoint and matching Next.js proxy for per-record polling. Migration `0013_veo_video_model` seeds `veo-2.0-generate-001` in `model_catalog`. All 17 studio unit tests pass (58/58 for studio + image_gen + policy_engine suites).
+
+**Files changed:**
+- `backend/app/llm/google.py` — added `generate_video()` method: submits Veo long-running job, polls until done (10-minute timeout, 10s interval), extracts inline mp4 bytes; uses `asyncio.to_thread` for blocking SDK calls
+- `backend/app/tools/video_gen.py` — **new**; `VIDEO_MODEL_CODE = "veo-2.0-generate-001"`, `authorize_video()`, `video_authorized()`, `generate_video_bytes()` (mirrors `image_gen.py` structure); `_parse_duration()` maps `"5s"` → `5`
+- `backend/alembic/versions/0013_veo_video_model.py` — **new**; seeds `veo-2.0-generate-001` into `model_catalog`, grants L5/L6/ADMIN + MKT; chains off `0012_studio_output_ref_text`
+- `backend/app/models/studio.py` — added `"processing"` to `VALID_STATUSES`; updated column comment
+- `backend/app/services/studio.py` — video dispatch now calls `_generate_video()` (real); added `_generate_video()` (authorize → insert processing row → schedule BG task) and `_run_video_generation()` (opens own session via `session_factory`, calls Veo, updates to completed/failed, audits); added `get_generation()` for single-record lookup; music still uses `_generate_mocked()`; added imports from `video_gen` and `sqlalchemy.update`
+- `backend/app/routers/studio.py` — injected `BackgroundTasks` into `POST /generate`; added `GET /studio/generations/{gen_id}` endpoint
+- `backend/tests/unit/test_studio.py` — replaced mocked video test with 5 real-video tests (processing row, BG task success, BG task failure, 403 role denied, 403 tier denied); added `test_get_generation_*` (owner, wrong-user); now 17 tests total
+- `frontend-chat/app/api/studio/generations/[id]/route.ts` — **new**; cookie-forwarding GET proxy to `GET {BACKEND}/studio/generations/{id}`
+- `frontend-chat/components/studio/StudioPage.tsx` — `MODE_CONFIG.video.model` → `"Veo 2.0"`; 5s polling `useEffect` with self-clearing timer; `GenerationCard` renders `<video controls>` for completed video, spinner + "Generating…" for processing, "Failed" label; added `@keyframes spin` style tag
+
+**Next steps:**
+- [x] Install `external` extras in the Docker backend container: bumped `google-genai>=1.5`, relaxed `httpx>=0.28`, rebuilt image
+- [x] Run `alembic upgrade head` to apply migration `0013_veo_video_model` (applied; also applied 0014 and 0015)
+- [ ] Manual verify video: log in as L5/MKT → /studio → Video tab → enter prompt → Generate → card shows "Generating…" → flips to `<video controls>` after Veo finishes
+- [ ] Manual verify 403: log in as L1/L3 non-MKT user → Video → Generate → see denial message
+- [x] Replace mocked video with real Veo provider
+- [ ] Manual verify True Studio UI: admin → /studio → Image tab → generate → image renders; Templates tab works
+- [ ] Authorization for everyday users: `poommyskn@gmail.com` is L3/no-dept → 403 on image/video. Add to MKT if access needed
+- [ ] **n8n UI (required):** Webhook node HTTP Method must be POST; LINE Messaging node text field → `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api`
+- [ ] End-to-end test: send "the server is down" → chat reply shows ack; LINE admin gets message
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-22 14:00 — main @ 636e38e
+
+**Summary:** Debugged the "still failed" video generation report, confirmed the byte-download fix from the prior session already worked (DB shows `studio_video_generated` at 18:41, 2.1 MB — the visible "Failed" cards were stale history rows). Switched the studio video model from Veo 2.0 to Veo 3.1 (`veo-3.1-generate-preview`): created migration `0015_veo_3_1_video_model` (seeds the new catalog entry with L5/L6/ADMIN + MKT permissions, deactivates `veo-2.0-generate-001`), updated `VIDEO_MODEL_CODE` and duration/aspect-ratio constraints in `video_gen.py` (Veo 3.1 only accepts `{4,6,8}` seconds and `{16:9,9:16}`), updated frontend UI dropdowns. Earlier in this session also resolved three migration blockers: applied `0013_veo_video_model`, bumped `google-genai>=1.5` + `httpx>=0.28`, rebuilt image, and created migration `0014_studio_audit_actions` (seven missing `audit_action` enum values). All 19 studio unit tests pass.
+
+**Files changed:**
+- `backend/alembic/versions/0014_studio_audit_actions.py` — **new**; adds 7 studio `audit_action` enum values; applied to running DB
+- `backend/alembic/versions/0015_veo_3_1_video_model.py` — **new**; seeds `veo-3.1-generate-preview` with L5/L6/ADMIN + MKT perms, deactivates `veo-2.0-generate-001`; applied to running DB
+- `backend/app/llm/google.py` — `generate_video()`: replaced dead inline-bytes fallback with `self._client.files.download(file=video)`
+- `backend/app/tools/video_gen.py` — `VIDEO_MODEL_CODE` → `"veo-3.1-generate-preview"`; `_VALID_ASPECT_RATIOS` → `{"16:9","9:16"}`; `_VALID_DURATIONS = (4,6,8)`; `_parse_duration` snaps to nearest discrete value, default 8
+- `backend/pyproject.toml` — `google-genai>=0.8` → `>=1.5`; `httpx>=0.27,<0.28` → `>=0.28`
+- `backend/tests/unit/test_studio.py` — 4 `"Veo 2.0"` literals → `"Veo 3.1"`; 2 new tests for model code + duration snapping (19 total)
+- `frontend-chat/components/studio/StudioPage.tsx` — model label `'Veo 3.1'`; Aspect Ratio options `['16:9','9:16']`; Video Length `['4s','6s','8s']`, default `'8s'`
+
+**Next steps:**
+- [ ] Manual verify Veo 3.1 end-to-end: admin → /studio → Video tab → generate → card flips to `<video controls>` with Veo 3.1 output
+- [ ] Confirm audit log shows `"model": "veo-3.1-generate-preview"` in `studio_video_generated` details
+- [ ] **Note (risk):** `veo-3.1-generate-preview` is a preview model — may require Google API key allowlisting. If denied, audit log will show a clear `APIError`
+- [ ] Manual verify True Studio UI: admin → /studio → Image tab → generate → image renders; Templates tab works
+- [ ] Authorization for everyday users: `poommyskn@gmail.com` is L3/no-dept → 403 on image/video. Add to MKT if access needed
+- [ ] **n8n UI (required):** Webhook node HTTP Method must be POST; LINE Messaging node text field → `{{ $json.body.message }}`
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api`
+- [ ] End-to-end test: send "the server is down" → chat reply shows ack; LINE admin gets message
+- [ ] Test `POST /automations/agent` end-to-end (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-22 — main @ 636e38e
+
+**Summary:** Implemented the Library sidebar tab — a unified browsing interface for all user-accumulated media and documents. Backend: extended `GET /studio/generations` and `GET /files` with `date_from`, `date_to`, `sort`, `context`, `limit`, `offset`, and `q` (filename search) query params; added `context: str = "upload"` to `FileOut` so the UI's Context column has data; added new `GET /files/{id}/download` endpoint using existing `_get_accessible_file()` + `blob_path()`, returning `FileResponse`. Frontend: added Library `<NavItem>` to `NavSidebar`; new `/library` route (layout + page); four BFF proxy routes under `app/api/library/`; full `LibraryPage.tsx` client component with segmented tab control (Image & Video / File), Time Period / Context / Sort filters, thumbnail media grid with lightbox (handles image/video/audio cards), file table with search + download + delete, and scoped `@keyframes lib-spin` animation. All Python files passed `py_compile` syntax check; `npx tsc --noEmit` returned zero TypeScript errors.
+
+**Files changed:**
+- `backend/app/services/studio.py` — `list_generations` extended: added `offset`, `date_from`, `date_to`, `sort` params with conditional `.where()` chaining
+- `backend/app/routers/studio.py` — `GET /studio/generations` accepts `date_from`, `date_to`, `sort`, `context`, `limit`, `offset`; returns empty list when `context=="upload"`
+- `backend/app/schemas/file.py` — `FileOut` gained `context: str = "upload"` (Pydantic v2 default, not an ORM column)
+- `backend/app/routers/files.py` — `GET /files` extended with `date_from`, `date_to`, `sort`, `context`, `q` (ilike search); new `GET /files/{id}/download` endpoint (placed before DELETE route)
+- `frontend-chat/components/NavSidebar.tsx` — Library `<NavItem>` added after AI Studio item
+- `frontend-chat/app/library/layout.tsx` — **new**; auth + `ConsentGate` + `NavSidebar` (copy of studio layout)
+- `frontend-chat/app/library/page.tsx` — **new**; thin wrapper rendering `<LibraryPage />`
+- `frontend-chat/app/api/library/media/route.ts` — **new**; BFF proxy → `GET /studio/generations?<qs>`
+- `frontend-chat/app/api/library/files/route.ts` — **new**; BFF proxy → `GET /files?<qs>`
+- `frontend-chat/app/api/library/files/[id]/route.ts` — **new**; BFF proxy → `DELETE /files/{id}`
+- `frontend-chat/app/api/library/files/[id]/download/route.ts` — **new**; BFF proxy → `GET /files/{id}/download`, streams body + forwards `Content-Type`/`Content-Disposition`
+- `frontend-chat/components/library/LibraryPage.tsx` — **new**; full client component: tab control, filter bar (Time Period/Context/Sort), media grid with `MediaCard`/`MediaLightbox`, file table with search/download/delete, empty states, scoped `@keyframes lib-spin`
+
+**Next steps:**
+- [ ] End-to-end UI verify: log in → click Library in sidebar → Image & Video tab shows generated media; image click opens lightbox; Time Period / Context / Sort filters change results live; File tab lists uploaded docs; search filters by name; download saves file; delete removes row
+- [ ] Backend API smoke test: `GET /studio/generations?sort=oldest&date_from=<iso>` and `GET /files?q=pepsi&sort=recent` and `GET /files/{id}/download` with valid session cookie
+- [ ] Extend `test_studio.py` with date-range / sort / context filter tests; add files-filter + download tests
+- [ ] Manual verify Veo 3.1 end-to-end (carried forward)
+- [ ] Manual verify True Studio UI: admin → /studio → Image → generate → image renders; Templates works (carried forward)
+- [ ] Authorization for everyday users: `poommyskn@gmail.com` is L3/no-dept → 403 on image/video (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (192.168.20.18) (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-22 — main @ 636e38e
+
+**Summary:** Implemented the full **AI Agent** feature — a reusable-agent catalog wired end-to-end into chat. Backend: `Agent` + `AgentFile` ORM models, Alembic migrations `0018_agents` (tables + `conversations.agent_id` FK) and `0019_agent_audit_actions` (3 new enum values), `app/services/agent.py` (CRUD, accessibility filter, knowledge file helpers, audit), `app/routers/agents.py` (8 endpoints). Chat integration: `PreparedChat` gains `system_prompt` + `temperature`; `prepare_chat` loads agent, gates capabilities (web_search/image_gen/video_gen), scopes RAG to agent files, persists `agent_id`; orchestrator `call_llm` injects system prompt before RAG context and passes temperature as `**stream_opts`; `rag_search.retrieve` extended with optional `file_ids`. Frontend: `/agent` route (layout, page, create/edit), 3 BFF proxy routes, `AgentPage.tsx` (All/Mine tabs, search, grid, About modal), `AboutModal.tsx` (chat CTA), `CreateAgentForm.tsx` (full CRUD + knowledge table); NavSidebar item; `ChatPane` agent chip (avatar dot + name + model); `/chat?agent={id}` and `/chat/{id}` restore chip from persisted `agent_id`. Fixed icon names (`Ic.checkCircle` → `Ic.check`, `Ic.save` → `Ic.file`). Added 17 unit tests in `test_agents.py`.
+
+**Files changed:**
+- `backend/app/models/agent.py` — **new**; `Agent` + `AgentFile` ORM; `VALID_VISIBILITIES` + `VALID_STATUSES` frozensets
+- `backend/app/models/__init__.py` — added `Agent`, `AgentFile` exports
+- `backend/app/models/conversation.py` — added nullable `agent_id` UUID FK → `agents.id` ON DELETE SET NULL
+- `backend/app/models/audit.py` — added `agent_created`, `agent_updated`, `agent_deleted` to enum tuple
+- `backend/alembic/versions/0018_agents.py` — **new**; idempotent `CREATE TABLE IF NOT EXISTS` for `agents` + `agent_files`; `ALTER TABLE conversations ADD COLUMN IF NOT EXISTS agent_id`
+- `backend/alembic/versions/0019_agent_audit_actions.py` — **new**; `ALTER TYPE audit_action ADD VALUE IF NOT EXISTS` × 3
+- `backend/app/services/agent.py` — **new**; `creativity_to_temperature`, `_accessible_filter`, full CRUD, knowledge file helpers, audit calls
+- `backend/app/routers/agents.py` — **new**; 8 REST endpoints, inline Pydantic DTOs, `_enrich_with_creator()` join
+- `backend/app/main.py` — registered `agents_router`
+- `backend/app/llm/router.py` — added `PERPLEXITY_MODEL_CODE` constant
+- `backend/app/services/chat_policy.py` — `PreparedChat` gains `system_prompt`, `temperature`, `agent_file_ids`; `prepare_chat` loads agent, gates capabilities, scopes RAG, persists `agent_id`
+- `backend/app/agents/orchestrator.py` — `ChatState` gains `system_prompt`/`temperature`; `call_llm` injects instructions before RAG; passes temperature via `stream_opts`
+- `backend/app/routers/chat.py` — `ChatRequest` gains `agent_id`; forwarded to `prepare_chat` + `run_chat_stream`
+- `backend/app/routers/conversations.py` — `ConversationDetail` gains `agent_id`; returned in detail response
+- `backend/app/tools/rag_search.py` — `retrieve()` gains optional `file_ids` for agent-scoped search
+- `backend/tests/unit/test_agents.py` — **new**; 17 tests: creativity mapping, create/audit/400, own/public/personal access, update/delete ownership, constant sets
+- `frontend-chat/components/NavSidebar.tsx` — AI Agent nav item added between Library and Search
+- `frontend-chat/app/agent/layout.tsx` — **new**; auth + ConsentGate + NavSidebar
+- `frontend-chat/app/agent/page.tsx` — **new**; renders `<AgentPage />`
+- `frontend-chat/app/agent/create/page.tsx` — **new**; renders `<CreateAgentForm />`
+- `frontend-chat/app/agent/[id]/edit/page.tsx` — **new**; client page passing `agentId` to form
+- `frontend-chat/app/api/agent/route.ts` — **new**; GET list + POST create BFF proxy
+- `frontend-chat/app/api/agent/[id]/route.ts` — **new**; GET + PUT + DELETE BFF proxy
+- `frontend-chat/app/api/agent/[id]/knowledge/route.ts` — **new**; POST knowledge-attach BFF proxy
+- `frontend-chat/components/agent/AgentPage.tsx` — **new**; All/Mine tabs, search, grid, About modal trigger, empty states
+- `frontend-chat/components/agent/AboutModal.tsx` — **new**; avatar, visibility badge, instructions, capabilities checklist, gradient "Chat with Agent" button
+- `frontend-chat/components/agent/CreateAgentForm.tsx` — **new**; full create/edit form: provider/model dropdowns, capability checkboxes, creativity slider, knowledge file table
+- `frontend-chat/components/ChatPane.tsx` — agent chip + `agentIdRef`; fetches agent on `initialAgentId`; includes `agent_id` in chat body; header chip when active
+- `frontend-chat/app/chat/page.tsx` — reads `searchParams.agent`; passes `initialAgentId`
+- `frontend-chat/app/chat/[id]/page.tsx` — `ConversationDetail` gains `agent_id`; passes as `initialAgentId`
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` to apply migrations `0018_agents` + `0019_agent_audit_actions`
+- [ ] Run `pytest backend/tests/unit/test_agents.py -q` to confirm all 17 tests pass
+- [ ] Manual verify AI Agent UI: browse `/agent` grid → About modal → Chat with Agent → chip in chat header; reload `/chat/{id}` → chip restored from persisted `agent_id`
+- [ ] E2E: create agent with instructions + knowledge file → chat → verify system prompt shapes reply + scoped RAG
+- [ ] End-to-end UI verify Library tab (carried forward)
+- [ ] Manual verify Veo 3.1 end-to-end (carried forward)
+- [ ] Manual verify True Studio Image tab (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-23 — main @ 636e38e
+
+**Summary:** Fixed the Agent feature crash with Gemini 2.5 Pro: `'async for' requires an object with __aiter__ method, got coroutine`. Root cause — `google-genai`'s async SDK returns a coroutine from `client.aio.models.generate_content_stream(...)` that must be `await`ed before iteration; the missing `await` on line 70 of `google.py` caused every Gemini streaming call to fail with a `TypeError` caught and re-wrapped as `"google unreachable: …"`. Added `from __future__ import annotations` to prevent the eager type-annotation evaluation of `genai_errors.APIError` at import time (a latent test-collection failure). Updated all 12 streaming mock functions in `test_google_llm.py` to return a coroutine resolving to an async iterator — matching the real SDK shape so the mocks now guard against this regression. Hardened `tests/unit/conftest.py` google stub with complete type stubs (`APIError`, `GenerateContentConfig`, `GenerateImagesConfig`, `GenerateVideosConfig`, `Part`, `Client`, `_IS_STUB` marker). Result: **14 tests pass, 2 real-API tests skip** cleanly when the real SDK is not in the venv.
+
+**Files changed:**
+- `backend/app/llm/google.py` — added `from __future__ import annotations`; added `await` to `generate_content_stream()` call (the one-line production fix)
+- `backend/tests/unit/test_google_llm.py` — added `_await_stream` helper; updated 5 lambda mocks to `_await_stream`; converted 4 async-generator `_capture*` functions to coroutines returning `_stream(chunks)`; converted 2 `_fail` generators to plain coroutines; imported `google.genai as _genai`; updated `REAL_API` to also skip when `_genai._IS_STUB` is set
+- `backend/tests/unit/conftest.py` — google stub gains `APIError` (matching real `__str__` shape for `match="google 400"` assertions), `GenerateContentConfig`/`GenerateImagesConfig`/`GenerateVideosConfig`/`Part` type stubs, `Client` stub, and `_IS_STUB = True` marker
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` to apply migrations `0018_agents` + `0019_agent_audit_actions` (carried forward)
+- [ ] Run `pytest backend/tests/unit/test_agents.py -q` to confirm all 17 tests pass (carried forward)
+- [ ] Manual verify AI Agent UI: browse `/agent` grid → About modal → Chat with Agent → agent chip in chat header (carried forward)
+- [ ] E2E: create agent with instructions + knowledge file → chat → verify system prompt shapes reply + scoped RAG (carried forward)
+- [ ] Manual verify Veo 3.1 end-to-end (carried forward)
+- [ ] Manual verify True Studio Image tab (carried forward)
+- [ ] End-to-end UI verify Library tab (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
 - [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
 - [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
 - [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)

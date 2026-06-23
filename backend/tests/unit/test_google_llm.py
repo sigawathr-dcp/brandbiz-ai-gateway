@@ -6,14 +6,15 @@ import os
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import google.genai as _genai
 import pytest
 
 from app.llm.base import ChatMessage, LLMProviderError
 from app.llm.google import GoogleClient
 
 REAL_API = pytest.mark.skipif(
-    not os.getenv("GOOGLE_API_KEY"),
-    reason="GOOGLE_API_KEY not set — skipping real API call",
+    not os.getenv("GOOGLE_API_KEY") or getattr(_genai, "_IS_STUB", False),
+    reason="GOOGLE_API_KEY not set or google-genai not installed — skipping real API call",
 )
 
 
@@ -24,6 +25,11 @@ REAL_API = pytest.mark.skipif(
 async def _stream(chunks):
     for c in chunks:
         yield c
+
+
+async def _await_stream(chunks):
+    """Coroutine resolving to an async iterator — matches google-genai .aio.* SDK shape."""
+    return _stream(chunks)
 
 
 def _text_chunk(text: str):
@@ -81,7 +87,7 @@ def mock_sdk():
 @pytest.mark.asyncio
 async def test_stream_yields_text_chunks(mock_sdk):
     chunks = [_text_chunk("Hello"), _text_chunk(" world"), _usage_chunk(10, 5)]
-    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _stream(chunks)
+    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _await_stream(chunks)
 
     client = GoogleClient(api_key="test-key")
     result = [c async for c in client.stream_chat([ChatMessage(role="user", content="Hi")])]
@@ -95,7 +101,7 @@ async def test_stream_yields_text_chunks(mock_sdk):
 @pytest.mark.asyncio
 async def test_final_chunk_has_usage(mock_sdk):
     chunks = [_text_chunk("Sure"), _usage_chunk(20, 3)]
-    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _stream(chunks)
+    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _await_stream(chunks)
 
     client = GoogleClient(api_key="test-key")
     result = [c async for c in client.stream_chat([ChatMessage(role="user", content="Hi")])]
@@ -110,7 +116,7 @@ async def test_final_chunk_has_usage(mock_sdk):
 @pytest.mark.asyncio
 async def test_multiple_chunks_then_usage(mock_sdk):
     chunks = [_text_chunk("a"), _text_chunk("b"), _text_chunk("c"), _usage_chunk(5, 3)]
-    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _stream(chunks)
+    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _await_stream(chunks)
 
     client = GoogleClient(api_key="test-key")
     result = [c async for c in client.stream_chat([ChatMessage(role="user", content="x")])]
@@ -126,7 +132,7 @@ async def test_none_text_chunks_are_skipped(mock_sdk):
     chunks = [_text_chunk("ok"), _usage_chunk(5, 1)]
     # Insert a chunk with no text
     empty = SimpleNamespace(text=None, usage_metadata=None, candidates=[])
-    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _stream([empty] + chunks)
+    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _await_stream([empty] + chunks)
 
     client = GoogleClient(api_key="test-key")
     result = [c async for c in client.stream_chat([ChatMessage(role="user", content="Hi")])]
@@ -140,7 +146,7 @@ async def test_none_text_chunks_are_skipped(mock_sdk):
 async def test_intermediate_unspecified_finish_reason_ignored(mock_sdk):
     """finish_reason=0 (UNSPECIFIED) on intermediate chunks must not bleed into final."""
     chunks = [_intermediate_chunk("hi"), _usage_chunk(5, 1, finish="STOP")]
-    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _stream(chunks)
+    mock_sdk.aio.models.generate_content_stream = lambda *a, **k: _await_stream(chunks)
 
     client = GoogleClient(api_key="test-key")
     result = [c async for c in client.stream_chat([ChatMessage(role="user", content="x")])]
@@ -162,8 +168,7 @@ async def test_system_message_becomes_system_instruction(mock_sdk):
 
     async def _capture_stream(*args, **kwargs):
         captured.update(kwargs)
-        for c in chunks:
-            yield c
+        return _stream(chunks)
 
     mock_sdk.aio.models.generate_content_stream = _capture_stream
 
@@ -190,8 +195,7 @@ async def test_assistant_role_maps_to_model(mock_sdk):
 
     async def _capture(*args, **kwargs):
         captured.update(kwargs)
-        for c in chunks:
-            yield c
+        return _stream(chunks)
 
     mock_sdk.aio.models.generate_content_stream = _capture
 
@@ -216,8 +220,7 @@ async def test_max_tokens_mapped_to_max_output_tokens(mock_sdk):
 
     async def _capture(*args, **kwargs):
         captured.update(kwargs)
-        for c in chunks:
-            yield c
+        return _stream(chunks)
 
     mock_sdk.aio.models.generate_content_stream = _capture
 
@@ -240,8 +243,7 @@ async def test_model_passed_to_sdk(mock_sdk):
 
     async def _capture(*args, **kwargs):
         captured.update(kwargs)
-        for c in chunks:
-            yield c
+        return _stream(chunks)
 
     mock_sdk.aio.models.generate_content_stream = _capture
 
@@ -307,7 +309,6 @@ async def test_api_error_maps_to_provider_error(mock_sdk):
 
     async def _fail(*args, **kwargs):
         raise err
-        yield  # make it an async generator
 
     mock_sdk.aio.models.generate_content_stream = _fail
 
@@ -321,7 +322,6 @@ async def test_api_error_maps_to_provider_error(mock_sdk):
 async def test_connection_error_maps_to_provider_error(mock_sdk):
     async def _fail(*args, **kwargs):
         raise ConnectionError("refused")
-        yield
 
     mock_sdk.aio.models.generate_content_stream = _fail
 
