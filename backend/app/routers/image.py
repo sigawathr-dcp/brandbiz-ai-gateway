@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.deps import require_consent
+from app.llm.base import LLMProviderError
 from app.models.user import User
 from app.services import audit as audit_svc
 from app.services.classifier import detect_tier
@@ -79,8 +80,14 @@ async def generate_image(
         details={"prompt_length": len(body.prompt)},
     )
 
-    image_bytes = await generate_image_bytes(body.prompt)
-    url = bytes_to_data_url(image_bytes)
+    try:
+        image_bytes, mime_type = await generate_image_bytes(body.prompt)
+    except LLMProviderError as exc:
+        provider_code = exc.provider_code
+        if provider_code == 429:
+            raise HTTPException(status_code=429, detail=str(exc))
+        raise HTTPException(status_code=502, detail=str(exc))
+    url = bytes_to_data_url(image_bytes, mime_type)
 
     await audit_svc.log(
         action="image_generated",

@@ -513,6 +513,41 @@ Goal: Upload documents, ask questions over them. Image generation for Marketing.
 
 **Accept:** Sandboxed code can't reach internal network. Resource limits enforced. Outputs returned to chat.
 
+#### Task 3.9 — True Studio (generative-media studio) ☑
+
+Three-tab creative studio (Image / Video / Music) with a split-pane UI: left-side generation form, right-side My Studio history + Templates gallery.
+
+**Scope:**
+- Image generation is real via the existing Gemini pipeline (routes through `PolicyEngine.decide()` — §7.2). Marketing dept (MKT) and roles L5/L6/ADMIN only.
+- Video (Seedance 1.5 Pro) and Music (Lyria 3 Pro Preview) are mocked placeholders — no external provider, no queue, no Celery/Redis (D9 / Section 11 honoured).
+- Prompts are AES-256-GCM encrypted before DB insert (§7.1 — never store plaintext).
+- All actions audited via `app/services/audit.py`.
+
+**Files touched:**
+- `backend/app/models/studio.py` — `StudioGeneration` ORM model
+- `backend/app/models/__init__.py` — register model
+- `backend/alembic/versions/0011_studio_generations.py` — idempotent migration
+- `backend/app/services/studio.py` — `generate()`, `list_generations()`, `list_templates(type)`
+- `backend/app/routers/studio.py` — `POST /studio/generate`, `GET /studio/generations`, `GET /studio/templates`
+- `backend/app/main.py` — register studio router
+- `backend/tests/unit/test_studio.py` — policy gate, mock branches, ciphertext check
+- `frontend-chat/app/studio/layout.tsx` — server layout (auth + ConsentGate + NavSidebar)
+- `frontend-chat/app/studio/page.tsx` — page entry point
+- `frontend-chat/components/studio/StudioPage.tsx` — full client component (tabs, form, results panel)
+- `frontend-chat/app/api/studio/generate/route.ts`
+- `frontend-chat/app/api/studio/generations/route.ts`
+- `frontend-chat/app/api/studio/templates/route.ts`
+- `frontend-chat/components/NavSidebar.tsx` — add True Studio nav item
+
+**Accept:**
+- `/studio` page loads with three mode tabs (Image / Video / Music).
+- Marketing L2 or L5+ user: Image → Generate → result appears in My Studio panel.
+- L1–L4 without MKT: Image → Generate → 403 with clear denial message.
+- Video / Music → Generate → row created with `status=mocked`; no external call made.
+- `SELECT prompt_ciphertext FROM studio_generations` returns binary, not readable text.
+- Templates tab shows seeded grid (6 image, 6 video, 6 music templates).
+- All actions produce `audit_log` rows.
+
 ### Phase 3 acceptance gate
 - RAG works on Thai + English documents with reasonable accuracy
 - p95 RAG query latency < 8s end-to-end

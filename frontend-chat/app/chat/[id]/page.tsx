@@ -13,6 +13,7 @@ interface Message {
 interface ConversationDetail {
   id: string
   title: string | null
+  agent_id: string | null
   messages: Message[]
 }
 
@@ -47,6 +48,7 @@ export default async function ChatPage({ params }: { params: Promise<{ id: strin
         // Downgrade reason isn't stored per-message, so only the label shows for history.
         model: m.model_used ?? undefined,
       }))}
+      initialAgentId={data.agent_id ?? null}
     />
   )
 }

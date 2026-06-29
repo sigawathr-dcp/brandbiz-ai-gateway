@@ -351,9 +351,17 @@ interface Message {
 interface ChatPaneProps {
   conversationId: string | null
   initialMessages: Message[]
+  initialAgentId?: string | null
 }
 
-export default function ChatPane({ conversationId, initialMessages }: ChatPaneProps) {
+interface AgentChip {
+  id: string
+  name: string
+  model: string
+  avatar_color: string | null
+}
+
+export default function ChatPane({ conversationId, initialMessages, initialAgentId }: ChatPaneProps) {
   const [messages, setMessages]               = useState<Message[]>(initialMessages)
   const [streamingContent, setStreamingContent] = useState('')
   const [pendingModel, setPendingModel]       = useState<string | undefined>()
@@ -366,9 +374,25 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
   const [selectedModel, setSelectedModel]     = useState('auto')
   const [firstName, setFirstName]             = useState('')
   const [tierComms, setTierComms]             = useState<'banner' | 'badge' | 'subtle'>('banner')
+  const [agentChip, setAgentChip]             = useState<AgentChip | null>(null)
   const router = useRouter()
   const bottomRef   = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // Persist agent_id across turns in the same conversation
+  const agentIdRef = useRef<string | null>(initialAgentId ?? null)
+
+  // Load agent chip info if an agent is associated with this conversation
+  useEffect(() => {
+    const aid = agentIdRef.current
+    if (!aid) return
+    fetch(`/api/agent/${aid}`, { cache: 'no-store' })
+      .then(r => r.ok ? r.json() : null)
+      .then((data: { id: string; name: string; model: string; avatar_color: string | null } | null) => {
+        if (!data) return
+        setAgentChip({ id: data.id, name: data.name, model: data.model, avatar_color: data.avatar_color })
+      })
+      .catch(() => {})
+  }, [])
 
   // Fetch user first name for welcome greeting
   useEffect(() => {
@@ -431,10 +455,17 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
     let turnImageUrl: string | undefined
 
     try {
+      const chatBody: Record<string, unknown> = {
+        conversation_id: currentConvId,
+        content,
+        model: agentIdRef.current ? 'auto' : selectedModel,
+      }
+      if (agentIdRef.current) chatBody.agent_id = agentIdRef.current
+
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: currentConvId, content, model: selectedModel }),
+        body: JSON.stringify(chatBody),
       })
 
       if (!res.ok) {
@@ -568,20 +599,58 @@ export default function ChatPane({ conversationId, initialMessages }: ChatPanePr
         padding: '0 20px',
         gap: 10,
       }}>
-        <span style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 7,
-          fontSize: 12.5,
-          fontWeight: 600,
-          color: 'var(--t1)',
-        }}>
-          <Ic.shield size={15} strokeWidth={2.1} />
-          Policy gateway active
-          <span style={{ fontWeight: 400, color: 'var(--ink-3)', fontSize: 12 }}>
-            · every message is classified before it routes
+        {agentChip ? (
+          <span style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            fontSize: 13,
+            fontWeight: 600,
+            color: 'var(--ink)',
+          }}>
+            {/* Agent avatar dot */}
+            <span style={{
+              width: 22,
+              height: 22,
+              borderRadius: '50%',
+              background: agentChip.avatar_color ?? '#6C63FF',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#fff',
+              fontWeight: 700,
+              fontSize: 10,
+              flexShrink: 0,
+            }}>
+              {agentChip.name.trim().slice(0, 1).toUpperCase()}
+            </span>
+            {agentChip.name}
+            <span style={{ fontWeight: 400, color: 'var(--ink-3)', fontSize: 12 }}>
+              ({agentChip.model})
+            </span>
+            <button
+              onClick={() => router.push('/agent')}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-4)', display: 'flex' }}
+            >
+              <Ic.info size={13} strokeWidth={2} />
+            </button>
           </span>
-        </span>
+        ) : (
+          <span style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 7,
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: 'var(--t1)',
+          }}>
+            <Ic.shield size={15} strokeWidth={2.1} />
+            Policy gateway active
+            <span style={{ fontWeight: 400, color: 'var(--ink-3)', fontSize: 12 }}>
+              · every message is classified before it routes
+            </span>
+          </span>
+        )}
       </div>
 
       {/* Message list */}

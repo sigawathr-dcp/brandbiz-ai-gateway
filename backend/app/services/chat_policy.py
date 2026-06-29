@@ -36,6 +36,7 @@ from app.services import alert
 from app.services import audit as audit_svc
 from app.services.classifier import detect_tier
 from app.services.policy_engine import DenyReason, PolicyEngine
+from app.services import agent as agent_svc
 from app.tools.image_gen import IMAGE_MODEL_CODE, authorize_image, image_authorized, is_image_request
 from app.tools.intent import classify_intent
 from app.tools import rag_search
@@ -59,6 +60,10 @@ class PreparedChat:
     rag_context: str = ""
     # Citation metadata emitted as SSE "sources" event.
     citations: list[dict] = field(default_factory=list)
+    # Agent system prompt (injected before RAG context in call_llm).
+    system_prompt: str = ""
+    # Agent temperature (0.0–1.0); None means use provider default.
+    temperature: float | None = None
 
 
 async def load_history_messages(
@@ -111,6 +116,7 @@ async def prepare_chat(
     conversation_id: uuid.UUID | None,
     user_content: str,
     requested_model: str,
+    agent_id: uuid.UUID | None = None,
 ) -> PreparedChat:
     """
     Load history, classify, run policy decision, audit, and either raise 403
@@ -119,17 +125,47 @@ async def prepare_chat(
     is_new = conversation_id is None
     resolved_id, history = await load_history_messages(session, user.id, conversation_id)
 
+    # ---- Load agent if provided ----
+    agent = None
+    agent_system_prompt: str = ""
+    agent_temperature: float | None = None
+    agent_file_ids: list[uuid.UUID] = []
+    if agent_id is not None:
+        agent = await agent_svc.get_agent(session, agent_id, user.id)
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        if agent.instructions:
+            agent_system_prompt = agent.instructions
+        agent_temperature = agent_svc.creativity_to_temperature(agent.creativity_level)
+        agent_file_ids = await agent_svc.get_agent_file_ids(session, agent_id)
+        # Agent's configured model overrides "auto"
+        if requested_model == "auto":
+            requested_model = agent.model
+
+    # Agent capability flags (used by intent routing below and image auth later).
+    # Computed once here so the "auto" web-search routing decision can see them.
+    caps = (agent.capabilities or {}) if agent else {}
+    image_gen_enabled = caps.get("image_gen", True) if agent else True
+    web_search_enabled = caps.get("web_search", True) if agent else True
+
     # Auto-title new conversations from the first message (truncated to 60 chars)
     if is_new:
         title = user_content[:60].strip() or None
+        updates: dict = {"title": title}
+        if agent_id is not None:
+            updates["agent_id"] = agent_id
         await session.execute(
             sa_update(Conversation)
             .where(Conversation.id == resolved_id)
-            .values(title=title)
+            .values(**updates)
         )
 
     # ---- RAG retrieval (R3: before classify so retrieved text raises tier if needed) ----
-    rag_chunks = await rag_search.retrieve(session, user, user_content)
+    # When an agent has knowledge files, scope retrieval to those files only.
+    rag_chunks = await rag_search.retrieve(
+        session, user, user_content,
+        file_ids=agent_file_ids if agent_file_ids else None,
+    )
     rag_ctx = rag_search.build_context_block(rag_chunks)
     rag_cites = rag_search.citations(rag_chunks)
 
@@ -160,8 +196,14 @@ async def prepare_chat(
     # "auto" routes by intent: local LLM classifies the message first; falls back
     # to regex if the model is unavailable. PolicyEngine still gates the chosen
     # model (tier/quota/permission) and will silently downgrade to local if denied.
+    # When web_search is disabled on the agent, intent routing must not select
+    # the Perplexity model (web search is implicit in that model).
     if requested_model == "auto":
-        requested = await classify_intent(user_content) or LOCAL_MODEL_CODE
+        from app.llm.router import PERPLEXITY_MODEL_CODE  # avoid circular at module level
+        intent_model = await classify_intent(user_content) or LOCAL_MODEL_CODE
+        if not web_search_enabled and intent_model == PERPLEXITY_MODEL_CODE:
+            intent_model = LOCAL_MODEL_CODE
+        requested = intent_model
     else:
         requested = requested_model
 
@@ -215,8 +257,11 @@ async def prepare_chat(
     # Only reached when the text-model decision was allowed (not a hard deny above).
     # authorize_image() calls PolicyEngine.decide() for gemini-3.1-flash-image using the SAME
     # data tier so Tier-3/4 content is blocked even for otherwise-permitted users.
+    # When an agent is active, only detect image requests if the agent has image_gen enabled.
+    # (image_gen_enabled / web_search_enabled / caps are computed early above.)
+
     image_model_code: str | None = None
-    if is_image_request(user_content):
+    if image_gen_enabled and is_image_request(user_content):
         img_decision = await authorize_image(session, user, tier)
         if not image_authorized(img_decision):
             img_reasons = [_r(r) for r in img_decision.reasons]
@@ -278,4 +323,6 @@ async def prepare_chat(
         n8n_route=n8n_route,
         rag_context=rag_ctx,
         citations=rag_cites,
+        system_prompt=agent_system_prompt,
+        temperature=agent_temperature,
     )

@@ -19,6 +19,7 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = None
     content: str
     model: str = "auto"
+    agent_id: uuid.UUID | None = None
 
 
 @router.post("")
@@ -35,6 +36,7 @@ async def chat(
         conversation_id=body.conversation_id,
         user_content=body.content,
         requested_model=body.model,
+        agent_id=body.agent_id,
     )
     return StreamingResponse(
         run_chat_stream(
@@ -51,6 +53,8 @@ async def chat(
             n8n_route=prepared.n8n_route,
             rag_context=prepared.rag_context,
             citations=prepared.citations,
+            system_prompt=prepared.system_prompt,
+            temperature=prepared.temperature,
         ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

@@ -36,6 +36,7 @@ class MessageOut(BaseModel):
 class ConversationDetail(BaseModel):
     id: uuid.UUID
     title: str | None
+    agent_id: uuid.UUID | None = None
     messages: list[MessageOut]
 
 
@@ -103,4 +104,4 @@ async def get_conversation(
             )
         )
 
-    return ConversationDetail(id=conv.id, title=conv.title, messages=messages)
+    return ConversationDetail(id=conv.id, title=conv.title, agent_id=conv.agent_id, messages=messages)

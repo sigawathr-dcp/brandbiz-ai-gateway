@@ -20,6 +20,12 @@ class Conversation(Base):
         nullable=False,
     )
     title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Agent that seeded this conversation (nullable; set on first turn if agent_id was passed).
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("agents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

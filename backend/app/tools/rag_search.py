@@ -50,9 +50,13 @@ async def retrieve(
     user: User,
     query: str,
     top_k: int | None = None,
+    file_ids: list | None = None,
 ) -> list[RetrievedChunk]:
     """Embed ``query`` and return the top-k most similar processed chunks
     that the user is permitted to read (personal scope or org scope).
+
+    When ``file_ids`` is provided (from an AI Agent's knowledge set), results
+    are restricted to only those files instead of the full user-accessible corpus.
 
     Returns an empty list (gracefully) when the embed server is unavailable
     so chat can degrade to non-RAG rather than failing the entire request.
@@ -74,6 +78,15 @@ async def retrieve(
     #    Access rule (R4):
     #      • personal files: must belong to this user
     #      • org files: any authenticated user may read
+    #    When file_ids is given (agent knowledge), restrict to those files only.
+    if file_ids:
+        scope_filter = File.id.in_(file_ids)
+    else:
+        scope_filter = or_(
+            and_(File.scope == "personal", File.user_id == user.id),
+            File.scope == "org",
+        )
+
     stmt = (
         select(
             FileChunk.id,
@@ -89,10 +102,7 @@ async def retrieve(
             and_(
                 FileChunk.embedding.is_not(None),
                 File.is_processed.is_(True),
-                or_(
-                    and_(File.scope == "personal", File.user_id == user.id),
-                    File.scope == "org",
-                ),
+                scope_filter,
             )
         )
         .order_by("distance")

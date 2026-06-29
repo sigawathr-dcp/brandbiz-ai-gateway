@@ -3,6 +3,7 @@ from functools import lru_cache
 from app.llm.base import LLMClient
 
 LOCAL_MODEL_CODE = "gemma4:26b"
+PERPLEXITY_MODEL_CODE = "perplexity-sonar"
 
 
 class LLMRouter:
@@ -57,12 +58,19 @@ def get_router() -> LLMRouter:
 
         router.register("claude-sonnet-4", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-sonnet-4-6"))
         router.register("claude-opus-4", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-opus-4-8"))
+        # True AI Hub verbatim codes → same underlying client
+        router.register("Claude Sonnet 4.5", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-sonnet-4-6"))
+        router.register("Claude Sonnet 4.6", AnthropicClient(api_key=cfg.anthropic_api_key, model="claude-sonnet-4-6"))
 
     if cfg.openai_api_key:
         from app.llm.openai import OpenAIClient
 
         router.register("gpt-4o-mini", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o-mini"))
         router.register("gpt-4o", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o"))
+        # True AI Hub verbatim codes → nearest available OpenAI model
+        router.register("gpt-5-nano", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o-mini"))
+        router.register("GPT 5.1", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o"))
+        router.register("@b2c-production-openai/gpt-5", OpenAIClient(api_key=cfg.openai_api_key, model="gpt-4o"))
 
     if cfg.google_api_key:
         from app.llm.google import GoogleClient
@@ -70,6 +78,8 @@ def get_router() -> LLMRouter:
         google_client = GoogleClient(api_key=cfg.google_api_key)
         router.register("gemini-2.5-flash", google_client)
         router.register("gemini-2.5-flash-image", google_client)
+        # True AI Hub verbatim code
+        router.register("Gemini 2.5 Pro", google_client)
 
     if cfg.perplexity_api_key:
         from app.llm.perplexity import PerplexityClient

@@ -14,10 +14,13 @@ import hashlib
 import io
 import logging
 import uuid
+from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile
 from fastapi import Form
+from fastapi.responses import FileResponse
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -141,18 +144,31 @@ async def upload_file(
 async def list_files(
     user: Annotated[User, Depends(require_consent)],
     session: Annotated[AsyncSession, Depends(get_db)],
+    date_from: Annotated[datetime | None, Query(description="ISO 8601 lower bound")] = None,
+    date_to: Annotated[datetime | None, Query(description="ISO 8601 upper bound")] = None,
+    sort: Annotated[str, Query()] = "recent",
+    context: Annotated[str | None, Query(description="'upload' or 'generate'")] = None,
+    q: Annotated[str | None, Query(description="Filename search (case-insensitive)")] = None,
 ) -> FileListOut:
     """List files the caller owns plus org-scoped files from all users."""
-    stmt = (
-        select(File)
-        .where(
-            or_(
-                File.user_id == user.id,
-                File.scope == "org",
-            )
-        )
-        .order_by(File.created_at.desc())
+    # Files are always context=upload; generate context yields empty
+    if context and context.lower() == "generate":
+        return FileListOut(items=[], total=0)
+
+    stmt = select(File).where(
+        or_(File.user_id == user.id, File.scope == "org")
     )
+    if date_from is not None:
+        stmt = stmt.where(File.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(File.created_at < date_to)
+    if q:
+        stmt = stmt.where(File.filename.ilike(f"%{q}%"))
+    if sort == "oldest":
+        stmt = stmt.order_by(File.created_at.asc())
+    else:
+        stmt = stmt.order_by(File.created_at.desc())
+
     rows = (await session.execute(stmt)).scalars().all()
     items = [FileOut.model_validate(r) for r in rows]
     return FileListOut(items=items, total=len(items))
@@ -211,6 +227,28 @@ async def list_file_chunks(
         for r in rows
     ]
     return ChunkListOut(file_id=file_id, total=total, embedded=embedded, items=items)
+
+
+@router.get("/{file_id}/download")
+async def download_file(
+    file_id: uuid.UUID,
+    user: Annotated[User, Depends(require_consent)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    """Stream the raw file bytes to the caller.
+
+    Access rules mirror GET /files/{id}: personal files only for the owner,
+    org-scoped files for any authenticated user.
+    """
+    row = await _get_accessible_file(session, user, file_id)
+    blob = blob_path(row.user_id, row.id, row.filename)
+    if not Path(blob).is_file():
+        raise HTTPException(status_code=404, detail="File blob not found on disk")
+    return FileResponse(
+        path=blob,
+        filename=row.filename,
+        media_type=row.mime_type or "application/octet-stream",
+    )
 
 
 @router.delete("/{file_id}", status_code=204, response_model=None)

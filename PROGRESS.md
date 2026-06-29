@@ -1344,3 +1344,80 @@
 - [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
 - [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
 - [ ] Phase 2 acceptance gate (carried forward)
+
+## 2026-06-23 17:00 — main @ 418370a
+
+**Summary:** Completed four content additions to `Amarin_Proposal_Technical.docx` (Google Doc, tab 55223455) via browser automation across two context windows. Added (1) a SLA 99.5% definition note below the Section 6 NFR table (measurement window, exclusions, service-credit remedy, Prometheus/Grafana as evidence); (2) Section 8.2 "การสำรองข้อมูลและการกู้คืน (Backup & DR)" Heading 2 with 5 bullets (pg_dump nightly/14d, object storage backup, RPO ≤24h / RTO ≤4h, quarterly restore testing, P4 note); (3) External API cost assumptions paragraph below Section 10.1 budget table (~30 users × 10 req/day × 1,500 tokens = ฿300k/yr, monthly per-role quota cap enforced, confirmed at Discovery); and (4) a 7-bullet team composition breakdown (270 MD @ ฿12,000/MD: Tech Lead 40, Backend 90, Frontend 50, DevOps 35, QA 30, PM/BA 25, total note). Document confirmed "Saved to Drive."
+
+**Files changed:**
+- `Amarin_Proposal_Technical.docx` (Google Drive) — Section 6 SLA note; Section 8.2 Backup & DR subsection; Section 10.1 API cost assumptions paragraph and team composition bullets
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` to apply migrations `0018_agents` + `0019_agent_audit_actions` (carried forward)
+- [ ] Run `pytest backend/tests/unit/test_agents.py -q` to confirm all 17 tests pass (carried forward)
+- [ ] Manual verify AI Agent UI: browse `/agent` grid → About modal → Chat with Agent → agent chip in chat header (carried forward)
+- [ ] E2E: create agent with instructions + knowledge file → chat → verify system prompt shapes reply + scoped RAG (carried forward)
+- [ ] Manual verify Veo 3.1 end-to-end (carried forward)
+- [ ] Manual verify True Studio Image tab (carried forward)
+- [ ] End-to-end UI verify Library tab (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+## 2026-06-24 — main @ 418370a
+
+**Summary:** Reviewed video generation logic and identified three cost risks (no per-user video quota, default duration at max 8s, no idempotency dedup). Switched the studio video model from Veo 3.1 to Veo 3.1 Lite (`veo-3.1-lite-generate-preview`): updated `VIDEO_MODEL_CODE` constant, added Alembic migration `0021_veo_3_1_lite_video_model` (seeds Lite catalog entry with same L5/L6/ADMIN + MKT permissions, deactivates `veo-3.1-generate-preview`), updated the test assertion, and updated the frontend model label. Note: unit tests could not be run this session because `.venv` symlinks target `/usr/local/bin/python3` (Linux build) and don't resolve on the Windows host — run `pytest` from WSL or Docker to verify.
+
+**Files changed:**
+- `backend/app/tools/video_gen.py` — `VIDEO_MODEL_CODE` → `"veo-3.1-lite-generate-preview"`; updated inline comments
+- `backend/alembic/versions/0021_veo_3_1_lite_video_model.py` — **new**; seeds `veo-3.1-lite-generate-preview` with L5/L6/ADMIN + MKT perms, deactivates `veo-3.1-generate-preview`
+- `backend/tests/unit/test_studio.py` — `test_video_model_code_is_veo_3_1` → `test_video_model_code_is_veo_3_1_lite`; assertion updated
+- `frontend-chat/components/studio/StudioPage.tsx` — video `model` label `'Veo 3.1'` → `'Veo 3.1 Lite'`
+
+**Next steps:**
+- [ ] Run `alembic upgrade head` to apply migration `0021_veo_3_1_lite_video_model` to running DB
+- [ ] Run `pytest backend/tests/unit/test_studio.py -q` (from WSL/Docker) to confirm all studio tests pass
+- [ ] Manual verify: admin → /studio → Video tab → generate → audit log shows `"model": "veo-3.1-lite-generate-preview"`
+- [ ] **Cost risk (open):** No per-user video quota — authorized users can submit unlimited paid Veo jobs
+- [ ] Run `alembic upgrade head` for `0018_agents` + `0019_agent_audit_actions` (carried forward)
+- [ ] Run `pytest backend/tests/unit/test_agents.py -q` — 17 tests (carried forward)
+- [ ] Manual verify AI Agent UI end-to-end (carried forward)
+- [ ] E2E: agent with instructions + knowledge file → chat (carried forward)
+- [ ] Manual verify True Studio Image tab (carried forward)
+- [ ] End-to-end UI verify Library tab (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)
+## 2026-06-24 — main @ 418370a
+
+**Summary:** Diagnosed the recurring "You are not authorized to generate videos" 403 for admin users. Root cause: the code uses `VIDEO_MODEL_CODE = "veo-3.1-lite-generate-preview"` but migration `0021_veo_3_1_lite_video_model` had never been applied to the running DB, so `_get_model()` returned None → `UNKNOWN_MODEL` → generic 403 on every request. Fixed permanently by adding `alembic upgrade head` to the FastAPI lifespan so migrations auto-apply at server startup. Also improved the denial message for `UNKNOWN_MODEL`/`MODEL_INACTIVE` to say "video model not configured in the database" instead of the misleading generic auth message.
+
+**Files changed:**
+- `backend/app/main.py` — added Alembic auto-migrate at startup (`asyncio.to_thread` to avoid nested event loop); added imports for `alembic.command`, `AlembicConfig`, `asyncio`, `pathlib`
+- `backend/app/services/studio.py` — added `elif UNKNOWN_MODEL or MODEL_INACTIVE` denial branch with a clearer "video model not configured" message
+
+**Next steps:**
+- [x] Root-cause the "not authorized to generate videos" 403 for admin (migration 0021 not applied)
+- [ ] Restart `backend-api` container so the lifespan auto-migration runs and applies `0021_veo_3_1_lite_video_model` — then verify admin can generate video
+- [ ] Run `pytest backend/tests/unit/test_studio.py -q` (from WSL/Docker) to confirm all studio tests pass
+- [ ] Manual verify: admin → /studio → Video tab → generate → audit log shows `"model": "veo-3.1-lite-generate-preview"`
+- [ ] **Cost risk (open):** No per-user video quota — authorized users can submit unlimited paid Veo jobs
+- [ ] Run `pytest backend/tests/unit/test_agents.py -q` — 17 tests (carried forward)
+- [ ] Manual verify AI Agent UI end-to-end (carried forward)
+- [ ] E2E: agent with instructions + knowledge file → chat (carried forward)
+- [ ] Manual verify True Studio Image tab (carried forward)
+- [ ] End-to-end UI verify Library tab (carried forward)
+- [ ] **n8n UI (required):** Webhook POST method + LINE node text field mapping (carried forward)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL` in `.env`, restart `backend-api` (carried forward)
+- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Frontend: handle `{"type":"sources","sources":[...]}` SSE event in `ChatPane.tsx` (carried forward)
+- [ ] Run `ollama pull bge-m3` on Ollama host (carried forward)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (carried forward)
+- [ ] Phase 2 acceptance gate (carried forward)

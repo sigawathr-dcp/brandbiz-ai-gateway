@@ -1,3 +1,4 @@
+from app.models.agent import Agent, AgentFile
 from app.models.api_key import ApiKey
 from app.models.audit import AuditLog
 from app.models.base import Base
@@ -10,9 +11,12 @@ from app.models.model_catalog import ModelCatalog
 from app.models.permission import DepartmentModelPermission, RoleModelPermission
 from app.models.quota import Quota, QuotaDefault
 from app.models.reveal import RevealRequest
+from app.models.studio import StudioGeneration
 from app.models.user import User
 
 __all__ = [
+    "Agent",
+    "AgentFile",
     "ApiKey",
     "AuditLog",
     "Base",
@@ -30,5 +34,6 @@ __all__ = [
     "Quota",
     "QuotaDefault",
     "RevealRequest",
+    "StudioGeneration",
     "User",
 ]

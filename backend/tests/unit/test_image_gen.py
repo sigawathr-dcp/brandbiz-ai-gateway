@@ -12,6 +12,7 @@ from app.models.classification import DataTier
 from app.services.policy_engine import PolicyDecision
 from app.tools.image_gen import (
     IMAGE_MODEL_CODE,
+    _decode_data_url,
     authorize_image,
     bytes_to_data_url,
     generate_image_bytes,
@@ -58,9 +59,15 @@ def test_is_image_request_ignores_non_image_text(text: str) -> None:
 # bytes_to_data_url
 # ---------------------------------------------------------------------------
 
-def test_bytes_to_data_url_produces_valid_prefix() -> None:
-    fake_bytes = b"\x89PNG\r\n\x1a\n"
+def test_bytes_to_data_url_produces_valid_prefix_default_jpeg() -> None:
+    fake_bytes = b"\xff\xd8\xff"  # JPEG magic bytes
     url = bytes_to_data_url(fake_bytes)
+    assert url.startswith("data:image/jpeg;base64,")
+
+
+def test_bytes_to_data_url_produces_valid_prefix_explicit_png() -> None:
+    fake_bytes = b"\x89PNG\r\n\x1a\n"
+    url = bytes_to_data_url(fake_bytes, mime_type="image/png")
     assert url.startswith("data:image/png;base64,")
 
 
@@ -68,8 +75,8 @@ def test_bytes_to_data_url_roundtrip() -> None:
     import base64
 
     original = b"some fake image bytes"
-    url = bytes_to_data_url(original)
-    b64_part = url.removeprefix("data:image/png;base64,")
+    url = bytes_to_data_url(original, mime_type="image/jpeg")
+    b64_part = url.removeprefix("data:image/jpeg;base64,")
     assert base64.b64decode(b64_part) == original
 
 
@@ -169,13 +176,15 @@ async def test_generate_image_bytes_calls_google_client() -> None:
 
         mock_settings.return_value.google_api_key = "test-key"
         instance = MockGoogleClient.return_value
-        instance.generate_image_gemini = AsyncMock(return_value=fake_bytes)
+        instance.generate_image_gemini = AsyncMock(return_value=(fake_bytes, "image/jpeg"))
 
         result = await generate_image_bytes("a cat in a meadow")
 
-    assert result == fake_bytes
+    assert result == (fake_bytes, "image/jpeg")
     MockGoogleClient.assert_called_once_with(api_key="test-key")
-    instance.generate_image_gemini.assert_called_once_with("a cat in a meadow", model=IMAGE_MODEL_CODE)
+    instance.generate_image_gemini.assert_called_once_with(
+        "a cat in a meadow", model=IMAGE_MODEL_CODE, references=None
+    )
 
 
 @pytest.mark.asyncio
@@ -187,3 +196,87 @@ async def test_generate_image_bytes_raises_when_no_api_key() -> None:
 
         with pytest.raises(LLMProviderError, match="GOOGLE_API_KEY"):
             await generate_image_bytes("a cat")
+
+
+# ---------------------------------------------------------------------------
+# _decode_data_url
+# ---------------------------------------------------------------------------
+
+def test_decode_data_url_valid_png() -> None:
+    import base64
+    raw = b"\x89PNG\r\n\x1a\n"
+    encoded = base64.b64encode(raw).decode()
+    result = _decode_data_url(f"data:image/png;base64,{encoded}")
+    assert result is not None
+    decoded_bytes, mime = result
+    assert decoded_bytes == raw
+    assert mime == "image/png"
+
+
+def test_decode_data_url_valid_jpeg() -> None:
+    import base64
+    raw = b"\xff\xd8\xff"
+    encoded = base64.b64encode(raw).decode()
+    result = _decode_data_url(f"data:image/jpeg;base64,{encoded}")
+    assert result is not None
+    assert result[1] == "image/jpeg"
+
+
+def test_decode_data_url_non_image_returns_none() -> None:
+    import base64
+    encoded = base64.b64encode(b"PDF content").decode()
+    assert _decode_data_url(f"data:application/pdf;base64,{encoded}") is None
+
+
+def test_decode_data_url_malformed_returns_none() -> None:
+    assert _decode_data_url("not-a-data-url") is None
+    assert _decode_data_url("data:image/png;base64,!!!invalid!!!") is None
+
+
+# ---------------------------------------------------------------------------
+# generate_image_bytes — with references
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_generate_image_bytes_passes_decoded_references() -> None:
+    import base64
+    fake_bytes = b"generated image"
+    raw_ref = b"\x89PNG\r\n\x1a\n"
+    ref_data_url = f"data:image/png;base64,{base64.b64encode(raw_ref).decode()}"
+
+    with patch("app.tools.image_gen.get_settings") as mock_settings, \
+         patch("app.tools.image_gen.GoogleClient") as MockGoogleClient:
+
+        mock_settings.return_value.google_api_key = "test-key"
+        instance = MockGoogleClient.return_value
+        instance.generate_image_gemini = AsyncMock(return_value=(fake_bytes, "image/jpeg"))
+
+        result = await generate_image_bytes("style transfer", references=[ref_data_url])
+
+    assert result == (fake_bytes, "image/jpeg")
+    call_kwargs = instance.generate_image_gemini.call_args
+    passed_refs = call_kwargs.kwargs["references"]
+    assert passed_refs is not None
+    assert len(passed_refs) == 1
+    assert passed_refs[0] == (raw_ref, "image/png")
+
+
+@pytest.mark.asyncio
+async def test_generate_image_bytes_skips_malformed_references() -> None:
+    import base64
+    fake_bytes = b"generated image"
+    valid_ref = f"data:image/png;base64,{base64.b64encode(b'valid').decode()}"
+    bad_refs = ["not-a-url", "data:application/pdf;base64,aGVsbG8=", valid_ref]
+
+    with patch("app.tools.image_gen.get_settings") as mock_settings, \
+         patch("app.tools.image_gen.GoogleClient") as MockGoogleClient:
+
+        mock_settings.return_value.google_api_key = "test-key"
+        instance = MockGoogleClient.return_value
+        instance.generate_image_gemini = AsyncMock(return_value=(fake_bytes, "image/jpeg"))
+
+        await generate_image_bytes("a cat", references=bad_refs)
+
+    passed_refs = instance.generate_image_gemini.call_args.kwargs["references"]
+    assert passed_refs is not None
+    assert len(passed_refs) == 1  # only the valid one passes through

@@ -19,6 +19,7 @@ class FileOut(BaseModel):
     detected_tier: str | None
     is_processed: bool
     scope: str
+    context: str = "upload"   # always "upload" — used by the Library UI Context column
     created_at: datetime
 
     model_config = {"from_attributes": True}

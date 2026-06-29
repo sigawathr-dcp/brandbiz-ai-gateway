@@ -20,7 +20,15 @@ class ChatChunk:
 
 
 class LLMProviderError(Exception):
-    pass
+    """Raised when an upstream LLM provider returns an error.
+
+    provider_code mirrors the HTTP status the provider returned (e.g. 429, 503).
+    None means the status is unknown.
+    """
+
+    def __init__(self, message: str, provider_code: int | None = None) -> None:
+        super().__init__(message)
+        self.provider_code = provider_code
 
 
 class LLMClient(ABC):

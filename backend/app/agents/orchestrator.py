@@ -49,6 +49,10 @@ class ChatState(TypedDict, total=False):
     rag_context: str
     # Citation metadata for the SSE "sources" event
     citations: list[dict]
+    # Agent system prompt (prepended before RAG context as a "system" message)
+    system_prompt: str
+    # Agent temperature (0.0–1.0); None = use provider default
+    temperature: float | None
     # Set by call_n8n_node — the acknowledgment prepended to the persisted
     # assistant message so history matches exactly what the user saw.
     alert_ack: str
@@ -121,10 +125,16 @@ async def call_llm(state: ChatState) -> dict:
     queue: asyncio.Queue = state["chunk_queue"]
     user: User | None = state.get("user")
 
-    # Inject RAG context as a system message prepended before the conversation
-    # history so the LLM has access to retrieved knowledge for this turn.
+    # Build system messages in order: agent instructions → RAG context.
+    # Agent system prompt (if any) is injected first so it frames how the LLM
+    # should interpret the retrieved knowledge and conversation history.
+    system_prompt: str = state.get("system_prompt", "")
     rag_context: str = state.get("rag_context", "")
+    temperature: float | None = state.get("temperature")
+
     llm_messages: list[ChatMessage] = []
+    if system_prompt:
+        llm_messages.append(ChatMessage(role="system", content=system_prompt))
     if rag_context:
         llm_messages.append(ChatMessage(role="system", content=rag_context))
     llm_messages.extend(
@@ -142,8 +152,12 @@ async def call_llm(state: ChatState) -> dict:
 
     # §7.5: wrap stream so mid-stream failures charge partial usage
     stream_exc: Exception | None = None
+    stream_opts: dict = {}
+    if temperature is not None:
+        stream_opts["temperature"] = temperature
+
     try:
-        async for chunk in client.stream_chat(llm_messages):
+        async for chunk in client.stream_chat(llm_messages, **stream_opts):
             if chunk.content:
                 full_response += chunk.content
                 await queue.put(json.dumps({"type": "content", "delta": chunk.content}))
@@ -424,6 +438,8 @@ async def run_chat_collect(
     n8n_route: bool = False,
     rag_context: str = "",
     citations: list[dict] | None = None,
+    system_prompt: str = "",
+    temperature: float | None = None,
 ) -> dict:
     """Non-streaming variant of run_chat_stream — drives the same LangGraph and
     returns the full response as a plain dict.
@@ -457,6 +473,8 @@ async def run_chat_collect(
         "n8n_route": n8n_route,
         "rag_context": rag_context,
         "citations": citations or [],
+        "system_prompt": system_prompt,
+        "temperature": temperature,
     }
     await _chat_graph.ainvoke(state)
 
@@ -528,6 +546,8 @@ async def run_chat_stream(
     n8n_route: bool = False,
     rag_context: str = "",
     citations: list[dict] | None = None,
+    system_prompt: str = "",
+    temperature: float | None = None,
 ) -> AsyncIterator[str]:
     """Async generator that drives the LangGraph and yields SSE-formatted lines.
 
@@ -551,6 +571,8 @@ async def run_chat_stream(
         "n8n_route": n8n_route,
         "rag_context": rag_context,
         "citations": citations or [],
+        "system_prompt": system_prompt,
+        "temperature": temperature,
     }
     graph_task = asyncio.create_task(_run_graph_safe(state))
     deadline = asyncio.get_event_loop().time() + 1800  # 30-minute hard cap

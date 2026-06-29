@@ -157,6 +157,24 @@ export default function NavSidebar({ user, children }: NavSidebarProps) {
           label="Knowledge base"
           active={path.startsWith('/chat/knowledge')}
         />
+        <NavItem
+          href="/studio"
+          icon={<Ic.spark size={17} strokeWidth={path.startsWith('/studio') ? 2.1 : 1.8} />}
+          label="AI Studio"
+          active={path.startsWith('/studio')}
+        />
+        <NavItem
+          href="/library"
+          icon={<Ic.Package size={17} strokeWidth={path.startsWith('/library') ? 2.1 : 1.8} />}
+          label="Library"
+          active={path.startsWith('/library')}
+        />
+        <NavItem
+          href="/agent"
+          icon={<Ic.cpu size={17} strokeWidth={path.startsWith('/agent') ? 2.1 : 1.8} />}
+          label="AI Agent"
+          active={path.startsWith('/agent')}
+        />
         {isAdmin && (
           <NavItem
             href="/admin-console"
