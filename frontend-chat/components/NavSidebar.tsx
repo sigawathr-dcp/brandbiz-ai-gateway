@@ -147,9 +147,9 @@ export default function NavSidebar({ user, children }: NavSidebarProps) {
       <div style={{ padding: '0 10px 8px', display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 0 }}>
         <NavItem
           href="/chat"
-          icon={<Ic.message size={17} strokeWidth={path.startsWith('/chat') ? 2.1 : 1.8} />}
+          icon={<Ic.message size={17} strokeWidth={path.startsWith('/chat') && !path.startsWith('/chat/knowledge') ? 2.1 : 1.8} />}
           label="Chat"
-          active={path.startsWith('/chat')}
+          active={path.startsWith('/chat') && !path.startsWith('/chat/knowledge')}
         />
         <NavItem
           href="/chat/knowledge"
@@ -260,7 +260,7 @@ export default function NavSidebar({ user, children }: NavSidebarProps) {
           flexDirection: 'column',
           gap: 10,
         }}>
-          {isChatMode && <QuotaMeter pollInterval={30_000} />}
+          {isChatMode && <QuotaMeter pollInterval={30_000} isAdmin={isAdmin} />}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '2px 2px' }}>
             <div style={{
               width: 32,

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import type { RolePermissionMatrix, DeptPermissionMatrix, ModelInfo, Department, DashboardMetrics, ModelUsageItem, QuotaDefault } from '@/lib/admin-api'
 import { Ic } from '@/components/ui/Icon'
 import ConfirmDialog from './ConfirmDialog'
@@ -42,7 +43,8 @@ interface Props {
 }
 
 export default function AdminConsole({ roleMatrix, deptMatrix, models, departments, metrics, modelUsage, quotaDefaults }: Props) {
-  const [tab, setTab] = useState<'access' | 'quotas'>('access')
+  const sp = useSearchParams()
+  const [tab, setTab] = useState<'access' | 'quotas'>(sp.get('tab') === 'quotas' ? 'quotas' : 'access')
   return (
     <div>
       <div style={{ display: 'flex', borderBottom: '1px solid var(--border)' }}>

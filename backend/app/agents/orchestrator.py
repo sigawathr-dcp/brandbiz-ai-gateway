@@ -269,13 +269,13 @@ async def generate_image_node(state: ChatState) -> dict:
     )
 
     try:
-        image_bytes = await image_gen_tool.generate_image_bytes(user_content)
+        image_bytes, mime_type = await image_gen_tool.generate_image_bytes(user_content)
     except Exception as exc:
         await queue.put(json.dumps({"type": "error", "message": str(exc)}))
         await queue.put(None)
         return {}
 
-    data_url = image_gen_tool.bytes_to_data_url(image_bytes)
+    data_url = image_gen_tool.bytes_to_data_url(image_bytes, mime_type)
     # Store as a markdown image so the conversation history renders correctly on reload.
     assistant_text = f"![Generated image]({data_url})"
 

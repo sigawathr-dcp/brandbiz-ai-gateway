@@ -180,6 +180,7 @@ function MediaCard({ gen, onOpen }: { gen: Generation; onOpen: (g: Generation) =
   const isImage = gen.type === 'image' && gen.status === 'completed' && !!gen.output_ref?.startsWith('data:')
   const isVideo = gen.type === 'video' && gen.status === 'completed' && !!gen.output_ref?.startsWith('data:')
   const isMusic = gen.type === 'music' && gen.status === 'completed' && !!gen.output_ref?.startsWith('data:audio')
+  const isMedia = isImage || isVideo || isMusic
   const isProcessing = gen.status === 'processing'
   const typeBadgeColor: Record<string, string> = { image: '#6366f1', video: '#10b981', music: '#f59e0b' }
   const gradBg = gradientForId(gen.id)
@@ -191,12 +192,12 @@ function MediaCard({ gen, onOpen }: { gen: Generation; onOpen: (g: Generation) =
         border: '1px solid var(--line)',
         overflow: 'hidden',
         background: 'var(--surface)',
-        cursor: isImage ? 'pointer' : 'default',
+        cursor: isMedia ? 'pointer' : 'default',
         transition: 'box-shadow 0.12s',
       }}
-      onClick={isImage ? () => onOpen(gen) : undefined}
-      onMouseEnter={isImage ? (e) => (e.currentTarget.style.boxShadow = 'var(--shadow-2)') : undefined}
-      onMouseLeave={isImage ? (e) => (e.currentTarget.style.boxShadow = 'none') : undefined}
+      onClick={isMedia ? () => onOpen(gen) : undefined}
+      onMouseEnter={isMedia ? (e) => (e.currentTarget.style.boxShadow = 'var(--shadow-2)') : undefined}
+      onMouseLeave={isMedia ? (e) => (e.currentTarget.style.boxShadow = 'none') : undefined}
     >
       {isImage ? (
         <img
@@ -205,11 +206,26 @@ function MediaCard({ gen, onOpen }: { gen: Generation; onOpen: (g: Generation) =
           style={{ width: '100%', display: 'block', aspectRatio: '1/1', objectFit: 'cover' }}
         />
       ) : isVideo ? (
-        <video
-          src={gen.output_ref!}
-          controls
-          style={{ width: '100%', display: 'block', aspectRatio: '16/9', background: '#000' }}
-        />
+        <div style={{ position: 'relative', width: '100%', aspectRatio: '16/9', background: '#000' }}>
+          <video
+            src={gen.output_ref!}
+            muted
+            preload="metadata"
+            style={{ width: '100%', height: '100%', display: 'block', objectFit: 'cover', pointerEvents: 'none' }}
+          />
+          <div style={{
+            position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
+            background: 'rgba(0,0,0,.2)',
+          }}>
+            <div style={{
+              width: 44, height: 44, borderRadius: '50%',
+              background: 'rgba(255,255,255,.85)',
+              display: 'grid', placeItems: 'center',
+            }}>
+              <Ic.play size={18} style={{ color: '#111', marginLeft: 3 }} />
+            </div>
+          </div>
+        </div>
       ) : isMusic ? (
         <div style={{ width: '100%', background: gradBg, padding: '16px 12px', boxSizing: 'border-box' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
@@ -218,15 +234,16 @@ function MediaCard({ gen, onOpen }: { gen: Generation; onOpen: (g: Generation) =
               30s clip · Lyria 3 Clip
             </span>
           </div>
-          <audio controls src={gen.output_ref!} style={{ width: '100%', height: 36 }} />
-          <a
-            href={gen.output_ref!}
-            download={`library-music-${gen.id}.mp3`}
-            onClick={(e) => e.stopPropagation()}
-            style={{ display: 'inline-block', marginTop: 8, fontSize: 11, color: 'rgba(255,255,255,0.8)', textDecoration: 'underline' }}
-          >
-            Download MP3
-          </a>
+          <div style={{ display: 'grid', placeItems: 'center', height: 56 }}>
+            <div style={{
+              width: 44, height: 44, borderRadius: '50%',
+              background: 'rgba(255,255,255,.2)',
+              border: '2px solid rgba(255,255,255,.7)',
+              display: 'grid', placeItems: 'center',
+            }}>
+              <Ic.play size={18} style={{ color: '#fff', marginLeft: 3 }} />
+            </div>
+          </div>
         </div>
       ) : (
         <div style={{
@@ -301,7 +318,8 @@ function MediaLightbox({ gen, onClose }: { gen: Generation; onClose: () => void 
         style={{
           background: 'var(--surface)', borderRadius: 'var(--r-md)',
           border: '1px solid var(--line)', overflow: 'hidden',
-          maxWidth: 720, width: '100%', display: 'flex', flexDirection: 'column',
+          maxWidth: gen.type === 'video' ? 960 : gen.type === 'music' ? 440 : 720,
+          width: '100%', display: 'flex', flexDirection: 'column',
         }}
       >
         <div style={{
@@ -320,11 +338,24 @@ function MediaLightbox({ gen, onClose }: { gen: Generation; onClose: () => void 
         </div>
 
         <div style={{ background: '#000', display: 'flex', justifyContent: 'center' }}>
-          <img
-            src={gen.output_ref!}
-            alt="Generated image"
-            style={{ maxHeight: '70vh', maxWidth: '100%', objectFit: 'contain', display: 'block' }}
-          />
+          {gen.type === 'video' ? (
+            <video
+              src={gen.output_ref!}
+              controls
+              autoPlay
+              style={{ maxHeight: '80vh', maxWidth: '100%', display: 'block' }}
+            />
+          ) : gen.type === 'music' ? (
+            <div style={{ width: '100%', background: gradientForId(gen.id), padding: '28px 24px', boxSizing: 'border-box' }}>
+              <audio controls autoPlay src={gen.output_ref!} style={{ width: '100%' }} />
+            </div>
+          ) : (
+            <img
+              src={gen.output_ref!}
+              alt="Generated image"
+              style={{ maxHeight: '70vh', maxWidth: '100%', objectFit: 'contain', display: 'block' }}
+            />
+          )}
         </div>
 
         <div style={{
@@ -341,7 +372,7 @@ function MediaLightbox({ gen, onClose }: { gen: Generation; onClose: () => void 
           </div>
           <a
             href={gen.output_ref!}
-            download={`library-${gen.id}.png`}
+            download={`library-${gen.id}.${gen.type === 'video' ? 'mp4' : gen.type === 'music' ? 'mp3' : 'png'}`}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 6,
               padding: '7px 14px', borderRadius: 'var(--r-md)',

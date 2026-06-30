@@ -55,6 +55,7 @@ export const Ic = {
   dollar:   mk(<><path d="M12 3v18"/><path d="M16.5 7.5c0-1.7-2-3-4.5-3s-4.5 1.3-4.5 3 2 3 4.5 3 4.5 1.3 4.5 3-2 3-4.5 3-4.5-1.3-4.5-3"/></>),
   grid:     mk(<><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></>),
   spark:    mk(<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18"/>),
+  play:     mk(<polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/>),
   back:     mk(<path d="M19 12H5M11 18l-6-6 6-6"/>),
   pin:      mk(<path d="M9 4h6l-1 7 3 3H7l3-3-1-7z M12 17v3"/>),
   trash:    mk(<><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></>),

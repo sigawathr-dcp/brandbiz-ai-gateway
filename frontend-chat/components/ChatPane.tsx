@@ -333,13 +333,62 @@ function Welcome({ firstName, onSelect }: { firstName: string; onSelect: (text: 
 }
 
 // ---------------------------------------------------------------------------
+// SourcesPanel — collapsible RAG citations footer
+// ---------------------------------------------------------------------------
+
+function SourcesPanel({ sources }: { sources: { file_id: string; filename: string; chunk_index: number; score: number }[] }) {
+  if (!sources.length) return null
+  return (
+    <details style={{ marginTop: 6 }}>
+      <summary style={{
+        fontSize: 11,
+        color: 'var(--ink-muted, #888)',
+        cursor: 'pointer',
+        userSelect: 'none',
+        listStyle: 'none',
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+      }}>
+        <span style={{ fontSize: 9, opacity: 0.7 }}>▶</span>
+        {`Sources (${sources.length})`}
+      </summary>
+      <div style={{ marginTop: 4, paddingLeft: 4, borderLeft: '2px solid var(--border, #e0e0e0)' }}>
+        {sources.map((s) => (
+          <div key={`${s.file_id}:${s.chunk_index}`} style={{
+            fontSize: 11,
+            color: 'var(--ink-muted, #888)',
+            padding: '2px 0',
+            display: 'flex',
+            gap: 6,
+            alignItems: 'baseline',
+          }}>
+            <span style={{ fontWeight: 500, color: 'var(--ink, #333)' }}>{s.filename}</span>
+            <span>{`· chunk #${s.chunk_index}`}</span>
+            <span>{`· score ${s.score.toFixed(2)}`}</span>
+          </div>
+        ))}
+      </div>
+    </details>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
+
+interface Source {
+  file_id: string
+  filename: string
+  chunk_index: number
+  score: number
+}
 
 interface Message {
   role: 'user' | 'assistant'
   content: string
   imageUrl?: string
+  sources?: Source[]
   model?: string
   downgraded?: boolean
   reason?: string
@@ -453,6 +502,7 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
     let turnTokensIn: number | undefined
     let turnTokensOut: number | undefined
     let turnImageUrl: string | undefined
+    let turnSources: Source[] | undefined
 
     try {
       const chatBody: Record<string, unknown> = {
@@ -501,6 +551,7 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
               tokens_input?: number
               tokens_output?: number
               url?: string
+              sources?: Source[]
             }
 
             if (event.type === 'start') {
@@ -528,6 +579,8 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
               }
             } else if (event.type === 'image' && event.url) {
               turnImageUrl = event.url
+            } else if (event.type === 'sources' && event.sources?.length) {
+              turnSources = event.sources
             } else if (event.type === 'content' && event.delta) {
               fullResponse += event.delta
               setStreamingContent(fullResponse)
@@ -540,6 +593,7 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
                   role: 'assistant',
                   content: fullResponse,
                   imageUrl: turnImageUrl,
+                  sources: turnSources,
                   model: turnModel,
                   downgraded: turnDowngraded || undefined,
                   reason: turnReason,
@@ -710,6 +764,9 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
                           tokensOut={msg.tokensOut}
                         />
                       )}
+                      {msg.sources && msg.sources.length > 0 && (
+                        <SourcesPanel sources={msg.sources} />
+                      )}
                     </div>
                   )
               ))}
@@ -779,7 +836,6 @@ export default function ChatPane({ conversationId, initialMessages, initialAgent
             border: '1px solid var(--line)',
             borderRadius: 'var(--r-xl)',
             boxShadow: 'var(--shadow-2)',
-            overflow: 'hidden',
           }}>
             {/* Textarea */}
             <textarea

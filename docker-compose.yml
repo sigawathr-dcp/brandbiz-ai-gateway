@@ -72,13 +72,17 @@ services:
     runtime: runc
     build:
       context: ./frontend-chat
-      args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+      target: dev
     ports:
       - "3000:3000"
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
       BACKEND_URL: http://backend-api:8000
+      NODE_ENV: development
+    volumes:
+      - ./frontend-chat:/app          # bind-mount source for hot reload
+      - /app/node_modules             # keep container's node_modules
+      - /app/.next                    # keep build cache across restarts
     networks: [internal]
     depends_on:
       backend-api:

@@ -97,6 +97,8 @@ export default function ModelPicker({ value, onChange }: ModelPickerProps) {
           bottom: 'calc(100% + 8px)',
           right: 0,
           width: 340,
+          maxHeight: 'min(480px, calc(100vh - 120px))',
+          overflowY: 'auto',
           background: 'var(--surface)',
           border: '1px solid var(--line)',
           borderRadius: 'var(--r-lg)',

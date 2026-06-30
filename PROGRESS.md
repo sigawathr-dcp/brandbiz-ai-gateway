@@ -658,6 +658,24 @@
 - [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
 - [ ] Note: to use GPU local models on this box, start with `docker compose ... --profile local-gpu up` after enabling Intel GPU passthrough or switching to CPU llama.cpp image
 
+## 2026-06-30 — main @ 6fc0138
+
+**Summary:** Fixed the "External token budget" widget (`QuotaMeter.tsx`) — it was displaying a raw int64-max sentinel (`9223372036854.78M`) for admin/unlimited roles, had a hardcoded "1 Jul" reset date, never showed actual cost, and was a non-interactive plain `<div>`. Rewrote the component to detect the unlimited sentinel (`> 1e15`), show `"Unlimited"` with no progress bar, compute the next reset date from the API's `period_start` field, surface `cost_used_usd`, and make the card clickable: admins navigate directly to `/admin-console?tab=quotas`; regular users expand an inline breakdown with exact token/cost/reset figures. Added `isAdmin` prop and passed it from `NavSidebar.tsx`. Added `useSearchParams`-based tab initialization to `AdminConsole.tsx` so the `?tab=quotas` deep-link lands on the correct tab. TypeScript type-check passes clean with zero errors.
+
+**Files changed:**
+- `frontend-chat/components/QuotaMeter.tsx` — full rewrite: unlimited sentinel detection, computed reset date, cost display, clickable card with hover/keyboard affordance, inline expand for non-admins, admin deep-link to quota console
+- `frontend-chat/components/NavSidebar.tsx` — passes `isAdmin={isAdmin}` to `<QuotaMeter>`
+- `frontend-chat/components/admin/AdminConsole.tsx` — adds `useSearchParams` import; initializes `tab` state from `?tab=` URL param so `/admin-console?tab=quotas` lands on the Token quotas tab
+
+**Next steps:**
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
+- [ ] Delete `backend/demo_seed.py` (scratch file — do not commit)
+- [ ] Add `pytest-docker>=3` to `pyproject.toml` dev-dependencies
+- [ ] Run `alembic upgrade head` on production DB to apply `0002_consent_acknowledged` migration before deploying
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+- [ ] Manual verify: sign in as ADMIN → QuotaMeter shows "Unlimited" + correct reset date + "Manage →" → click → lands on `/admin-console?tab=quotas`
+- [ ] Manual verify: sign in as L1–L5 → progress bar renders → click expands exact token/cost/reset detail → click again collapses
+
 ## 2026-06-07 — main @ c34cff4
 
 **Summary:** Implemented frontend-plan.md Phase A (Shared design system) for both apps. Replaced both `app/globals.css` files with a complete token-based design system: light-default CSS custom properties, `[data-theme="dark"]` overrides, T1–T4 tier palette, radii/shadows, scrollbar, and all six keyframes (`fadeUp`, `fadeIn`, `blink`, `popIn`, `barStripe`, `spin`). Updated both `app/layout.tsx` files to load IBM Plex Sans, IBM Plex Sans Thai, and IBM Plex Mono via `next/font/google`, expose them as `--font-sans`/`--font-sans-thai`/`--font-mono` CSS variables, include an inline FOUC-prevention theme script, and render the new `ThemeToggle`. Created `components/ui/` in both apps with `ThemeToggle.tsx` (light/dark toggle persisted to `localStorage('dca_dark')`), `Icon.tsx` (`Ic` map of 40 stroke SVG icons + default `Icon` component), `TierBadge.tsx` (badge/subtle/sm variants for T1–T4), and `ProviderMark.tsx` (text-mark for anthropic/openai/google/perplexity/local). Created `lib/domain.ts` in both apps with `TIERS`, `ROLES`, `ROLE_LABELS`, and `MODEL_BY_CODE` constants. Both `next build` runs pass with zero errors; zero TypeScript errors in both apps. Admin globals.css preserves backward-compat utility classes (`.badge-*`, `button.primary/danger/ghost`, table styles) styled with new tokens so existing admin pages continue to render until Phase C restyling.
@@ -847,13 +865,31 @@
 - [ ] Run `alembic upgrade head` on the running stack to apply `0006_image_model_catalog` migration (adds `gpt-image-1` row to `model_catalog`)
 - [ ] Manual verify: log in as a non-MKT / L1 user → type "generate an image of a cat" → expect HTTP 403 `policy_denied`, no image generated
 - [ ] Manual verify: log in as MKT dept user → type "generate an image of a cat" → image returned, `image_requested`/`image_generated` in `audit_log`
-- [ ] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render the image inline (currently received but not rendered)
+- [x] Frontend: handle `{"type":"image","url":"..."}` SSE event in `ChatPane.tsx` to render the image inline — confirmed already handled at line 529; was never broken
 - [ ] Garage storage: replace base64 data URL with Garage upload + signed URL when Garage is re-enabled
 - [ ] Verify in browser: reload `http://localhost:3000`, log in as Administrator — sidebar footer shows avatar + Sign out button
 - [ ] Verify redesigned chat: login → "Policy gateway active" header; welcome shows Thai greeting + 2×2 grid; type Thai-ID → live T3 chip; send → meta row + token footer render correctly
 - [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (pre-Task 2.3 debt)
 - [ ] Run `alembic upgrade head` on production DB to apply migrations 0002, 0004, 0005
 - [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, at least one reveal end-to-end in production, zero Tier 3+ external API calls
+
+## 2026-06-29 — main @ 6fc0138
+
+**Summary:** Fixed gap #2 from `production_improvement.md`: the `sources` SSE event (RAG citations) was silently dropped by `ChatPane.tsx` — no dispatch branch existed for it. Investigation also confirmed the `image` event was already handled correctly (contrary to the gap report). Added `Source` interface, extended `Message` with `sources?: Source[]`, widened the inline SSE event cast, added a `turnSources` per-turn local, added the `sources` dispatch branch, committed sources onto the `done` message, added a `SourcesPanel` collapsible component (`<details>/<summary>`), and rendered it under each assistant message. `tsc --noEmit` passes cleanly. Updated `production_improvement.md` gap #2 wording to reflect the correct finding.
+
+**Files changed:**
+- `frontend-chat/components/ChatPane.tsx` — added `Source` interface; extended `Message.sources`; widened SSE event cast; added `turnSources` local + `sources` dispatch branch; committed sources in `done` handler; added `SourcesPanel` component; rendered `<SourcesPanel>` after `TierBadge` in assistant message block
+- `production_improvement.md` — corrected gap #2 description (image events already rendered; only sources were missing; marked ✅ Fixed)
+
+**Next steps:**
+- [ ] Pull `bge-m3` on Ollama host (`ollama pull bge-m3` on `192.168.20.18`) — prerequisite for sources panel to produce visible output (gap #3)
+- [ ] Manual verify: ingest a document, ask a RAG question → confirm "Sources (N)" panel appears under answer; expand → filename · chunk # · score listed
+- [ ] Manual verify: non-RAG question → no Sources panel shown
+- [ ] Manual verify: chat image generation still renders `<img>` (regression check on untouched path)
+- [ ] Fix 4 pre-existing `test_policy_engine.py` mock-exhaustion failures (gap #5 in production_improvement.md)
+- [ ] Set `N8N_ALERT_WEBHOOK_URL`, wire n8n UI (gap #4)
+- [ ] Add per-user video generation quota cap (gap #7)
+- [ ] Phase 2 acceptance gate: all 100 employees onboarded, one billing cycle, reveal end-to-end, zero Tier 3+ external calls
 
 ## 2026-06-08 — main @ a7676ef
 
