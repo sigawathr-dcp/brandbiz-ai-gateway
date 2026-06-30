@@ -17,6 +17,15 @@ _audit_action_pg = PgEnum(
     "admin_permission_changed", "file_uploaded", "rag_query",
     "consent_acknowledged",
     "image_requested", "image_generated",
+    # n8n integration (0009)
+    "n8n_triggered",
+    # Studio actions (0014)
+    "studio_image_denied", "studio_generate_requested", "studio_image_generated",
+    "studio_video_denied", "studio_video_generated", "studio_video_failed",
+    "studio_generate_mocked",
+    # Music studio (0017)
+    "studio_music_denied", "studio_music_generated", "studio_music_failed",
+    # AI Agents (0019)
     "agent_created", "agent_updated", "agent_deleted",
     name="audit_action",
     create_type=False,
