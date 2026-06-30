@@ -3,7 +3,7 @@
 ## Context
 
 The user designed the full UX of the **Decomplica AI Gateway** as a self-contained
-React/CDN prototype (`Amarin Openrouter.zip`: `theme.css`, `components.jsx`,
+React/CDN prototype (`Brandbiz Openrouter.zip`: `theme.css`, `components.jsx`,
 `shell.jsx`, `app.jsx`, `admin-console.jsx`, `rag-upload.jsx`). The two existing
 Next.js apps (`frontend-chat`, `frontend-admin`) are functionally complete for
 Phases 1–2 but visually "scaffold-grade" — ad-hoc inline styles, hardcoded dark

@@ -1383,10 +1383,10 @@
 
 ## 2026-06-23 17:00 — main @ 418370a
 
-**Summary:** Completed four content additions to `Amarin_Proposal_Technical.docx` (Google Doc, tab 55223455) via browser automation across two context windows. Added (1) a SLA 99.5% definition note below the Section 6 NFR table (measurement window, exclusions, service-credit remedy, Prometheus/Grafana as evidence); (2) Section 8.2 "การสำรองข้อมูลและการกู้คืน (Backup & DR)" Heading 2 with 5 bullets (pg_dump nightly/14d, object storage backup, RPO ≤24h / RTO ≤4h, quarterly restore testing, P4 note); (3) External API cost assumptions paragraph below Section 10.1 budget table (~30 users × 10 req/day × 1,500 tokens = ฿300k/yr, monthly per-role quota cap enforced, confirmed at Discovery); and (4) a 7-bullet team composition breakdown (270 MD @ ฿12,000/MD: Tech Lead 40, Backend 90, Frontend 50, DevOps 35, QA 30, PM/BA 25, total note). Document confirmed "Saved to Drive."
+**Summary:** Completed four content additions to `[client proposal doc]` (Google Drive) via browser automation across two context windows. Added (1) a SLA 99.5% definition note below the Section 6 NFR table (measurement window, exclusions, service-credit remedy, Prometheus/Grafana as evidence); (2) Section 8.2 "การสำรองข้อมูลและการกู้คืน (Backup & DR)" Heading 2 with 5 bullets (pg_dump nightly/14d, object storage backup, RPO ≤24h / RTO ≤4h, quarterly restore testing, P4 note); (3) External API cost assumptions paragraph below Section 10.1 budget table (~30 users × 10 req/day × 1,500 tokens = ฿300k/yr, monthly per-role quota cap enforced, confirmed at Discovery); and (4) a 7-bullet team composition breakdown (270 MD @ ฿12,000/MD: Tech Lead 40, Backend 90, Frontend 50, DevOps 35, QA 30, PM/BA 25, total note). Document confirmed "Saved to Drive."
 
 **Files changed:**
-- `Amarin_Proposal_Technical.docx` (Google Drive) — Section 6 SLA note; Section 8.2 Backup & DR subsection; Section 10.1 API cost assumptions paragraph and team composition bullets
+- `[client proposal doc]` (Google Drive) — Section 6 SLA note; Section 8.2 Backup & DR subsection; Section 10.1 API cost assumptions paragraph and team composition bullets
 
 **Next steps:**
 - [ ] Run `alembic upgrade head` to apply migrations `0018_agents` + `0019_agent_audit_actions` (carried forward)

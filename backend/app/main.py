@@ -99,7 +99,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             request_ua.reset(tok_ua)
 
 
-app = FastAPI(title="AI Gateway", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Brandbiz AI", version="0.1.0", lifespan=lifespan)
 
 # RequestContextMiddleware must be outermost so context vars are set before
 # any route handler or other middleware runs.

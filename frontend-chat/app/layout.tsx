@@ -24,8 +24,8 @@ const ibmMono = IBM_Plex_Mono({
 })
 
 export const metadata: Metadata = {
-  title: 'AI Gateway',
-  description: 'Decomplica AI Chat',
+  title: 'Brandbiz AI',
+  description: 'Brandbiz AI Chat',
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

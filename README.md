@@ -1,6 +1,6 @@
-# Company AI Gateway
+# Brandbiz AI
 
-Internal AI chat platform for ~100 employees. Local LLM by default, gated access to external APIs (Claude, GPT, Gemini, Perplexity), with PDPA-compliant encryption and 4-eyes audit reveal.
+AI chat platform with local LLM by default, gated access to external APIs (Claude, GPT, Gemini, Perplexity), PDPA-compliant encryption, and 4-eyes audit reveal.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@ Internal AI chat platform for ~100 employees. Local LLM by default, gated access
 ### 1. Clone and configure
 
 ```bash
-git clone <repo> ai-gateway && cd ai-gateway
+git clone <repo> brandbiz-ai && cd brandbiz-ai
 
 cp .env.example .env
 # Edit .env — mandatory fields:
@@ -23,7 +23,7 @@ cp .env.example .env
 #   GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET  — from Google Cloud Console
 #   GOOGLE_WORKSPACE_DOMAIN  — e.g. company.com (leave blank to allow any Google account)
 #   Register authorized redirect URI in Google Cloud Console:
-#     https://api.decomplica.tech/auth/google/callback
+#     https://api.brandbiz.ai/auth/google/callback
 ```
 
 ### 2. Download models
@@ -60,7 +60,7 @@ Run Notepad as admin: `Start-Process notepad C:\Windows\System32\drivers\etc\hos
 
 Add at the bottom:
 ```
-127.0.0.1  chat.decomplica.tech admin.decomplica.tech api.decomplica.tech
+127.0.0.1  chat.brandbiz.ai admin.brandbiz.ai api.brandbiz.ai
 ```
 
 ### 4. First boot
@@ -104,7 +104,7 @@ docker compose exec garage garage bucket allow \
 
 ```bash
 # Backend health
-curl https://api.decomplica.tech/health
+curl https://api.brandbiz.ai/health
 # → {"status":"ok","db":"ok","redis":"ok"}
 
 # llama.cpp primary (use dev compose to expose port 8080 locally)
@@ -135,12 +135,12 @@ Full procedure for a fresh Ubuntu 22.04 / 24.04 server with an NVIDIA GPU.
 - Docker Engine + Compose v2: `apt install docker.io` (or the official Docker CE package)
 - NVIDIA Container Toolkit: follow the [official install guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
 - GPU with ≥16 GB VRAM (RTX 4090 or equivalent)
-- Domain `*.decomplica.tech` resolves to the server IP on all client machines (via DNS or hosts file)
+- Domain `*.brandbiz.ai` resolves to the server IP on all client machines (via DNS or hosts file)
 
 ### 1. Clone and configure
 
 ```bash
-git clone <repo> ai-gateway && cd ai-gateway
+git clone <repo> brandbiz-ai && cd brandbiz-ai
 
 cp .env.example .env
 # Mandatory fields:
@@ -149,7 +149,7 @@ cp .env.example .env
 #   JWT_SECRET             — openssl rand -hex 32
 #   GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET   — from Google Cloud Console
 #   GOOGLE_WORKSPACE_DOMAIN — e.g. company.com
-#   COOKIE_DOMAIN          — .decomplica.tech  (leading dot required for subdomain sharing)
+#   COOKIE_DOMAIN          — .brandbiz.ai  (leading dot required for subdomain sharing)
 #   COOKIE_SECURE          — true (Caddy provides HTTPS)
 ```
 
@@ -254,14 +254,14 @@ docker compose ps
 
 ```bash
 # Backend health (both DB and Redis must be "ok")
-curl https://api.decomplica.tech/health
+curl https://api.brandbiz.ai/health
 # → {"status":"ok","db":"ok","redis":"ok"}
 
 # llama.cpp ready (wait ~60 s for model load; start_period is 120 s)
-curl https://api.decomplica.tech/health   # backend healthy means llamacpp is healthy (depends_on)
+curl https://api.brandbiz.ai/health   # backend healthy means llamacpp is healthy (depends_on)
 
 # Browse to chat UI
-open https://chat.decomplica.tech   # accept cert warning until CA is trusted
+open https://chat.brandbiz.ai   # accept cert warning until CA is trusted
 ```
 
 ### Updating to a new version
